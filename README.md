@@ -93,6 +93,9 @@ policy; the test harness and private corpus are not part of this repository.
 - **Read-only sources.** `memory` writes only `log.md` and the disposable index.
 - **Pull, not push.** Retrieve on demand; do not inject a fixed summary every session.
 
+The full CLI contract, exit codes, failure behavior, and compatibility notes are in
+[`docs/DESIGN.md`](docs/DESIGN.md).
+
 ## Optional periodic indexing
 
 The repo ships a user systemd timer that runs `memory index` every 5 minutes:
@@ -114,12 +117,17 @@ timer runs while your user manager is active. `Persistent=true` catches up on th
 
 ```sh
 bash tests/acceptance.sh    # temp HOME, fixture corpus, no writes to live ~/memory
-bash -n bin/memory tests/acceptance.sh
+bash tests/public-bench.sh  # synthetic retrieval smoke over the same fixtures
+bash -n bin/memory tests/acceptance.sh tests/public-bench.sh
 ```
 
 The acceptance suite covers exit codes, permissions, brief shape and degradation, secret-name
 exclusion, malformed front matter, session search, and determinism. It uses a temporary recoll
 config and the system markdown filter.
+
+`tests/public-bench.sh` checks ranked retrieval for five public fixtures: body text, front-matter
+description, numeric tags, malformed YAML, and a path containing a space. It is a smoke test, not
+the private 50-probe quality benchmark.
 
 ## Privacy and limitations
 
@@ -128,8 +136,8 @@ config and the system markdown filter.
 - `memory sessions` reads transcripts read-only and prints bounded snippets; it never copies or
   uploads them.
 - `find` returns paths only. `brief` is optional and path-oriented.
-- The private retrieval benchmark and A/B harness are not included; they depend on a local corpus
-  and session store.
+- A public synthetic smoke benchmark is included; the private quality benchmark and A/B harness
+  are not, because they depend on a local corpus and session store.
 
 ## License
 

@@ -16,7 +16,8 @@ behaviour.
 
 ```sh
 bash tests/acceptance.sh
-bash -n bin/memory tests/acceptance.sh
+bash tests/public-bench.sh
+bash -n bin/memory tests/acceptance.sh tests/public-bench.sh
 ```
 
 Run them after changing the CLI or acceptance contract.
