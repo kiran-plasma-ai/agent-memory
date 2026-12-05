@@ -1,0 +1,8 @@
+## Memory (available on demand)
+
+This machine has a shared memory CLI at `~/memory/bin/memory` indexing the user's project docs and past sessions across all projects.
+
+- `~/memory/bin/memory find "<query>"` returns paths of relevant docs.
+- `~/memory/bin/memory sessions "<query>"` returns paths + snippets of past sessions.
+
+Use it when the task may depend on prior work or project knowledge; skip it when it does not.

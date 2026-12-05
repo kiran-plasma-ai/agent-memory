@@ -1,0 +1,17 @@
+/index/
+/briefs/
+/backups/
+/log.md
+/etc/recoll/aspdict*
+/etc/recoll/backends
+/etc/recoll/idxstatus.txt
+/etc/recoll/missing
+/etc/recoll/mimeview
+/etc/recoll/ptrans
+/etc/recoll/recoll.conf
+!/etc/recoll/recoll.conf.example
+__pycache__/
+.venv/
+tests/probes.tsv
+tests/results.tsv
+tests/ab-results.tsv

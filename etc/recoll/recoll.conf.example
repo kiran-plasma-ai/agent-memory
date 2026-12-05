@@ -1,0 +1,5 @@
+# Copy to etc/recoll/recoll.conf and set topdirs to your document roots.
+topdirs = ~/memory ~/knowledge
+dbdir = ~/memory/index/recoll
+skippedPaths = ~/memory/index ~/memory/etc/recoll ~/memory/backups ~/memory/briefs ~/memory/tests ~/memory/bin
+skippedNames+ = .git .hg .svn node_modules target .venv venv site-packages __pycache__ .cache dist build .omp .kimi-code .codex .claude .jcode .env* *.pem *.key id_rsa* credentials* *.lock .ssh .gnupg .aws .azure .kube .password-store .netrc .git-credentials *.p12 *.pfx *.jks *.kdbx *.age *.gpg *.pgp service-account*.json

@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+set -u
+VERSION=1.0.0
+ROOT="$HOME/memory"
+CONF="$ROOT/etc/recoll"
+DB="$ROOT/index/recoll"
+LOG="$ROOT/log.md"
+STOP="a an the and or of to in on for with from that this these those is are was were be been being what which who whom whose how why when where does do did can could should would may might will about into over under than then there their they it its as at by not no if but so we you i milyen melyik melyek mi mit ki kit hol mikor miért hogyan van vannak volt voltak kell lehet csak nem is meg de hogy mint az egy és ezt azt aki amely amelyek ez ezek"
+
+die(){ printf 'memory: %s\n' "$1" >&2; exit "${2:-4}"; }
+have(){ command -v "$1" >/dev/null 2>&1; }
+db_ready(){ [ -f "$DB/iamglass" ]; }
+
+usage(){ cat <<'EOF'
+usage: memory <command> [args]
+  index [--rebuild]                 update the recoll index
+  find [--limit N] <query...>       ranked paths from the index
+  sessions [--limit N] <query...>   search raw agent session logs
+  brief <project> [--max-bytes N]   session-start brief
+  log <text...>                     append one dated log line
+  doctor                            check dependencies and layout
+EOF
+}
+
+terms(){ printf '%s\n' "$*" | grep -oE '[[:alnum:]]{2,}' | awk -v s=" $STOP " 'BEGIN{n=split(s,a," ");for(i=1;i<=n;i++)stop[a[i]]=1}{w=tolower($0);if(!(w in stop)&&!seen[w]++)print w}'; }
+
+find_paths(){
+  local n=$1; shift
+  [ "$#" -gt 0 ] || return 2
+  have recollq || return 4
+  db_ready || return 3
+  local raw tq bq
+  local ts; ts=$(terms "$*")
+  if [ -n "$ts" ]; then
+    tq=$(printf '%s\n' "$ts" | sed 's/^/title:/' | paste -sd'|' - | sed 's/|/ OR /g')
+    bq=$(printf '%s\n' "$ts" | paste -sd'|' - | sed 's/|/ OR /g')
+    raw=$(recollq -c "$CONF" --paths-only -n "0-$n" "($tq) OR ($bq)" 2>/dev/null) || return 4
+  else
+    raw=$(recollq -c "$CONF" --paths-only -n "0-$n" "$@" 2>/dev/null) || return 4
+  fi
+  printf '%s\n' "$raw" | sed '/^$/d;s|^file://||' | awk '!s[$0]++'
+}
+
+session_hits(){
+  local n=$1; shift
+  [ "$#" -gt 0 ] || return 2
+  have rg || return 4
+  local q="$*" dirs=() out line f count snip i=0 key rank t
+  local -A seen=()
+  [ -d "$HOME/.kimi-code/sessions" ] && dirs+=("$HOME/.kimi-code/sessions")
+  [ -d "$HOME/.omp/agent/sessions" ] && dirs+=("$HOME/.omp/agent/sessions")
+  [ -d "$HOME/.jcode/sessions" ] && dirs+=("$HOME/.jcode/sessions")
+  [ ${#dirs[@]} -eq 0 ] && return 0
+  out=$(rg -c -i -F --glob '*.json' --glob '*.jsonl' --glob '*.log' --glob '!*.bak' --glob '!changes.jsonl' --glob '!edit-stats/**' -- "$q" "${dirs[@]}" 2>/dev/null) || true
+  [ -n "$out" ] || return 0
+  rank=$(mktemp) || return 4
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    count=${line##*:}; f=${line%:*}
+    case "$f" in */session_*.json) [ -f "${f%.json}.journal.jsonl" ] && continue;; esac
+    printf '%s\t%s\n' "$count" "$f" >> "$rank"
+  done <<< "$out"
+  while IFS=$'\t' read -r count f; do
+    key=$f; case "$f" in
+      */session_*.journal.jsonl|*/session_*.json) key=$(basename "$f"); key=${key%.journal.jsonl}; key=${key%.json};;
+    esac
+    [ -n "${seen[$key]:-}" ] && continue; seen[$key]=1
+    line=$(rg -i -m1 -F -- "$q" "$f" 2>/dev/null | head -n1) || true
+    if [ -n "$line" ] && { [[ "$f" == *.json ]] || [[ "$f" == *.jsonl ]]; }; then
+      t=$(printf '%s\n' "$line" | jq -r '.. | .text? // .content? // .title? // empty | select(type == "string")' 2>/dev/null | head -n1) || true
+      [ -n "$t" ] && line=$t
+    fi
+    snip=$(printf '%s' "$line" | LC_ALL=C cut -c1-300 | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null | tr -d '\000-\011\013-\037')
+    printf '%s\t%s\n' "$f" "$snip"
+    i=$((i+1)); [ "$i" -ge "$n" ] && break
+  done < <(sort -t$'\t' -k1,1nr -k2,2 "$rank" | head -n "$n")
+  rm -f "$rank"
+}
+
+cmd_index(){
+  local rebuild=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in --rebuild) rebuild=1; shift;; *) die "index: unknown option $1" 2;; esac
+  done
+  [ -f "$CONF/recoll.conf" ] || die "missing config: $CONF/recoll.conf" 4
+  have recollindex || die "recollindex not found" 4
+  mkdir -p "$DB" || die "cannot create $DB" 5
+  chmod 700 "$ROOT" "$ROOT/index" "$DB" "$CONF" 2>/dev/null || true
+  if [ "$rebuild" -eq 1 ]; then recollindex -z -c "$CONF"; else recollindex -c "$CONF"; fi
+  return $?
+}
+
+cmd_find(){
+  local n=10
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --limit) [ "$#" -ge 2 ] || die "find: --limit needs a value" 2; n="$2"; shift 2;;
+      --limit=*) n="${1#*=}"; shift;;
+      --) shift; break;;
+      -*) die "find: unknown option $1" 2;;
+      *) break;;
+    esac
+  done
+  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 100 ] || die "find: invalid limit" 2
+  [ "$#" -gt 0 ] || die "find: missing query" 2
+  [[ "$*" =~ [^[:space:]] ]] || die "find: missing query" 2
+  local out
+  out=$(find_paths "$n" "$@"); local rc=$?
+  case "$rc" in
+    0) printf '%s\n' "$out" | sed '/^$/d';;
+    3) die "index missing; run 'memory index'" 3;;
+    *) die "find failed" 4;;
+  esac
+}
+
+cmd_sessions(){
+  local n=5
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --limit) [ "$#" -ge 2 ] || die "sessions: --limit needs a value" 2; n="$2"; shift 2;;
+      --limit=*) n="${1#*=}"; shift;;
+      --) shift; break;;
+      -*) die "sessions: unknown option $1" 2;;
+      *) break;;
+    esac
+  done
+  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 20 ] || die "sessions: invalid limit" 2
+  [ "$#" -gt 0 ] || die "sessions: missing query" 2
+  [[ "$*" =~ [^[:space:]] ]] || die "sessions: missing query" 2
+  local out
+  out=$(session_hits "$n" "$@"); local rc=$?
+  [ "$rc" -eq 2 ] && die "sessions: missing query" 2
+  [ "$rc" -eq 4 ] && die "rg not found" 4
+  [ -n "$out" ] && printf '%s\n' "$out"
+  return 0
+}
+
+cmd_brief(){
+  local max=6000 project=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --max-bytes) [ "$#" -ge 2 ] || die "brief: --max-bytes needs a value" 2; max="$2"; shift 2;;
+      --max-bytes=*) max="${1#*=}"; shift;;
+      --) shift;;
+      -*) die "brief: unknown option $1" 2;;
+      *) [ -z "$project" ] || die "brief: extra project $1" 2; project="$1"; shift;;
+    esac
+  done
+  [[ "$max" =~ ^[0-9]+$ ]] && [ "$max" -ge 1000 ] && [ "$max" -le 20000 ] || die "brief: invalid max-bytes" 2
+  [ -n "$project" ] || die "brief: missing project" 2
+  [[ "$project" =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] && [ "$project" != . ] && [ "$project" != .. ] || die "brief: invalid project" 2
+  local docs docs_all sess recent out
+  docs_all=$(find_paths 50 "$project") || docs_all=""
+  docs=$(printf '%s\n' "$docs_all" | grep -F -- "$HOME/$project/" | head -n 5) || true
+  [ -n "$docs" ] || docs=$(printf '%s\n' "$docs_all" | head -n 5)
+  sess=$(session_hits 3 "$project" | cut -f1) || sess=""
+  if [ -f "$LOG" ]; then
+    recent=$(grep -iF -- "$project" "$LOG" | tail -n 3) || true
+    [ -n "$recent" ] || recent=$(tail -n 3 "$LOG")
+  else
+    recent=""
+  fi
+  out=$(printf '# Brief: %s\n## Recent\n%s\n## Docs\n%s\n## Sessions\n%s' \
+    "$project" "${recent:-(none)}" "${docs:-(none)}" "${sess:-(none)}")
+  local bytes
+  bytes=$(printf '%s\n' "$out" | wc -c)
+  if [ "$bytes" -gt "$max" ]; then
+    out=$(printf '%s\n' "$out" | LC_ALL=C awk -v m=$((max-20)) \
+      'BEGIN{b=0}{l=length($0)+1;if(b+l>m){print "[truncated]";exit}print;b+=l}')
+  fi
+  printf '%s\n' "$out"
+}
+
+cmd_log(){
+  [ "$#" -gt 0 ] || die "log: missing text" 2
+  local text="$*"
+  [[ "$text" =~ ^[[:space:]]*$ ]] && die "log: empty text" 2
+  text=${text//$'\n'/ }; text=${text//$'\r'/ }
+  mkdir -p "$ROOT" || die "cannot create $ROOT" 5
+  chmod 700 "$ROOT" 2>/dev/null || true
+  local line
+  line=$(printf -- '- %s: %s' "$(date +%F)" "$text")
+  printf '%s\n' "$line" >> "$LOG" || die "cannot write $LOG" 5
+  chmod 600 "$LOG" 2>/dev/null || true
+  printf '%s\n' "$line"
+}
+
+cmd_doctor(){
+  local f=0 dbdir top p mode
+  ck(){ local n=$1; shift; if "$@" >/dev/null 2>&1; then printf 'ok: %s\n' "$n"; else printf 'fail: %s — check failed\n' "$n"; f=1; fi; }
+  for c in bash recollq recollindex rg jq iconv; do
+    if have "$c"; then printf 'ok: %s\n' "$c"; else printf 'fail: %s — not found\n' "$c"; f=1; fi
+  done
+  ck config test -f "$CONF/recoll.conf"
+  dbdir=$(sed -n 's/^[[:space:]]*dbdir[[:space:]]*=[[:space:]]*//p' "$CONF/recoll.conf" 2>/dev/null | head -n1)
+  dbdir="${dbdir/#\~/$HOME}"
+  if [ -n "$dbdir" ] && [ -f "$dbdir/iamglass" ]; then
+    printf 'ok: index\n'
+  else
+    printf 'fail: index — missing or empty\n'; f=1
+  fi
+  top=$(sed -n 's/^[[:space:]]*topdirs[[:space:]]*=[[:space:]]*//p' "$CONF/recoll.conf" 2>/dev/null | head -n1)
+  if [ -z "$top" ]; then
+    printf 'fail: topdirs — empty\n'; f=1
+  else
+    local topok=1
+    for p in $top; do
+      p="${p/#\~/$HOME}"
+      [ -d "$p" ] || { printf 'fail: topdir — %s missing\n' "$p"; f=1; topok=0; }
+    done
+    [ "$topok" -eq 1 ] && printf 'ok: topdirs\n'
+  fi
+  if [ -w "$LOG" ] || { [ ! -e "$LOG" ] && [ -w "$ROOT" ]; }; then printf 'ok: log\n'; else printf 'fail: log — not writable\n'; f=1; fi
+  if [ -n "$dbdir" ] && [ -d "$dbdir" ]; then
+    mode=$(stat -c '%a' "$dbdir" 2>/dev/null || echo unknown)
+    if [ "$mode" = 700 ]; then printf 'ok: index-mode\n'; else printf 'fail: index-mode — %s\n' "$mode"; f=1; fi
+  fi
+  return "$f"
+}
+
+main(){
+  case "${1:-}" in
+    --version) printf 'memory %s\n' "$VERSION"; return 0;;
+    --help|-h|help) usage; return 0;;
+    '') usage >&2; return 2;;
+  esac
+  local cmd="$1"; shift
+  case "$cmd" in
+    index) cmd_index "$@";;
+    find) cmd_find "$@";;
+    sessions) cmd_sessions "$@";;
+    brief) cmd_brief "$@";;
+    log) cmd_log "$@";;
+    doctor) cmd_doctor "$@";;
+    *) die "unknown command: $cmd" 2;;
+  esac
+}
+main "$@"
+exit $?
