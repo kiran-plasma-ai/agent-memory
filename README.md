@@ -1,67 +1,96 @@
 # memory
 
-A file-first, rebuildable-index memory CLI for coding agents. It indexes ordinary project files
-and raw agent-session logs with recoll/Xapian, then exposes ranked retrieval to an agent through a
-small shell command.
-
-No vector database, no fact-extraction pipeline, no runtime LLM, no network. Files are the source
-of truth; the index is disposable and rebuildable.
+A file-first memory CLI for coding agents. It ranks project files with recoll/Xapian and searches
+raw agent-session logs directly. There is no vector database, fact extraction, runtime LLM, or
+network call. Files are the source of truth; the index is disposable and rebuildable.
 
 ## Requirements
 
 - Linux
-- `recoll` **1.46.2-4 or newer** (system `rclmd.py` must index front-matter title/description and
-  handle numeric YAML tags / malformed front matter)
+- `recoll` with the markdown-filter fixes used here. Tested with Arch `recoll 1.46.2-4`.
+  The system `rclmd.py` must index front-matter title/description and handle numeric YAML tags and
+  malformed front matter. Older or upstream builds may silently drop markdown bodies.
 - `bash`, `recollq`, `recollindex`, `rg`, `jq`, `iconv`, `coreutils`
 
 ## Install
 
 ```sh
-git clone <repo-url> ~/memory
+git clone <clone-url> ~/memory      # replace <clone-url>
 cd ~/memory
 mkdir -p etc/recoll
 cp etc/recoll/recoll.conf.example etc/recoll/recoll.conf
-$EDITOR etc/recoll/recoll.conf     # set topdirs to your document roots
+$EDITOR etc/recoll/recoll.conf      # set topdirs to your document roots
 chmod 700 etc/recoll
-./bin/memory index
-./bin/memory doctor
+export PATH="$HOME/memory/bin:$PATH"
+memory index
+memory doctor
 ```
 
 `memory` hardcodes `~/memory` as its root. Install it there, or adjust `ROOT` in `bin/memory`.
+`memory doctor` must print only `ok:` lines before you rely on retrieval.
 
 ## Commands
 
 ```sh
-memory index [--rebuild]              # update or rebuild the recoll index
-memory find [--limit N] <query...>    # ranked absolute paths
-memory sessions [--limit N] <query...># ranked raw agent-session hits (path + snippet)
-memory brief <project> [--max-bytes N]# optional session-start brief
-memory log <text...>                  # append one dated line to log.md
-memory doctor                         # dependency/config/index checks
+memory index [--rebuild]               # update or rebuild the recoll index
+memory find [--limit N] <query...>     # ranked absolute paths
+memory sessions [--limit N] <query...> # session path plus bounded snippet
+memory brief <project> [--max-bytes N] # optional session-start brief
+memory log <text...>                   # append one dated line to log.md
+memory doctor                          # dependency, config, and index checks
 ```
 
-The index lives at `~/memory/index/recoll`; deleting it loses nothing except the index. Source
-files and session stores are never modified.
+The index lives at `~/memory/index/recoll`. Deleting it loses only the index. Source files and
+session stores are never modified.
+
+## Exit codes
+
+| Code | Meaning |
+|---:|---|
+| 0 | success, including zero hits |
+| 1 | `doctor` failures |
+| 2 | usage error |
+| 3 | `find`: index missing |
+| 4 | dependency or configuration error |
+| 5 | write failure |
+
+`brief` exits 0 even when retrieval fails, so a broken index does not block a session start.
+
+## Configuration
+
+`etc/recoll/recoll.conf` controls the index:
+
+- `topdirs`: document roots. The example indexes only `~/memory`; add your own roots.
+- `dbdir`: index location; keep it under `~/memory/index/recoll`.
+- `skippedPaths`: keeps the index, config, tests, and binaries out of the corpus.
+- `skippedNames+`: excludes common secret-bearing names. It is name-based, not a content scanner.
+
+`memory index` is incremental. Use `memory index --rebuild` after changing the filter, the recoll
+package, or the index configuration.
+
+`memory find` builds an any-term query over title and body, drops a small stopword list, and returns
+paths. `memory sessions` searches `~/.kimi-code/sessions`, `~/.omp/agent/sessions`, and
+`~/.jcode/sessions` when those stores exist. `memory brief` composes recent log lines, document
+paths, and session paths; it is optional.
 
 ## Agent policy
 
-`AGENTS-block.txt` is the default pull-only policy:
+`AGENTS-block.txt` is the pull-only policy:
 
 - expose `memory find` and `memory sessions`;
 - use them when a task may depend on prior work or project knowledge;
 - skip them when it does not;
 - `brief` and `log` remain available but are optional.
 
-Copy the block verbatim into a project's `AGENTS.md`. The block is intentionally small: query-time
-search over files and raw logs beat mandatory preloading in wire-level tests across jcode, omp, and
-kimi-code.
+Copy the block verbatim into a project's `AGENTS.md`. Internal wire-level tests motivated this
+policy; the test harness and private corpus are not part of this repository.
 
 ## Design
 
 - **Files are the source of truth.** The index is a derived view and can be rebuilt.
-- **No new database of record.** No SQLite, vector store, or normalized session schema.
+- **No additional database of record.** No SQLite, vector store, or normalized session schema.
 - **No LLM and no network at runtime.** Retrieval is deterministic and offline.
-- **Read-only sources.** `memory` writes only `log.md` (and the disposable index).
+- **Read-only sources.** `memory` writes only `log.md` and the disposable index.
 - **Pull, not push.** Retrieve on demand; do not inject a fixed summary every session.
 
 ## Optional periodic indexing
@@ -77,30 +106,30 @@ systemctl --user enable --now memory-index.timer
 systemctl --user list-timers memory-index.timer
 ```
 
-The unit assumes the repo is installed at `~/memory` (the CLI's root). It is an incremental
-one-shot, not a real-time monitor. With `Linger=no`, the timer runs while your user manager is
-active; `Persistent=true` catches up on the next login.
+The unit assumes the repo is installed at `~/memory`. It is an incremental one-shot, not a
+real-time monitor. Check `loginctl show-user "$USER" -p Linger`; if `Linger=no` (the default), the
+timer runs while your user manager is active. `Persistent=true` catches up on the next login.
 
 ## Tests
 
 ```sh
-bash tests/acceptance.sh    # temp HOME, fixture corpus, no live ~/memory writes
+bash tests/acceptance.sh    # temp HOME, fixture corpus, no writes to live ~/memory
 bash -n bin/memory tests/acceptance.sh
 ```
 
-The acceptance suite covers the CLI contract (exit codes, permissions, brief shape/degradation,
-secret exclusion, malformed front matter, session search, determinism). It uses the system recoll
-configuration and a temporary index.
+The acceptance suite covers exit codes, permissions, brief shape and degradation, secret-name
+exclusion, malformed front matter, session search, and determinism. It uses a temporary recoll
+config and the system markdown filter.
 
 ## Privacy and limitations
 
-- `skippedNames+` excludes common secret-bearing names, but it is name-based, not a content scanner.
 - The index contains private data; keep `~/memory/index` mode `0700`.
+- `skippedNames+` excludes common secret names, but it cannot find secrets inside ordinary files.
 - `memory sessions` reads transcripts read-only and prints bounded snippets; it never copies or
   uploads them.
 - `find` returns paths only. `brief` is optional and path-oriented.
-- The private retrieval benchmark and A/B harness are not included in this repository; they depend
-  on a local corpus and session store.
+- The private retrieval benchmark and A/B harness are not included; they depend on a local corpus
+  and session store.
 
 ## License
 
