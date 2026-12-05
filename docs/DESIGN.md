@@ -33,8 +33,13 @@ agent ──► memory sessions ──► ~/.kimi-code, ~/.omp/agent, ~/.jcode (
 ```
 
 `memory index` runs `recollindex` with `~/memory/etc/recoll`. `memory find` runs `recollq` with a
-constructed query. `memory sessions` uses fixed-string search over raw transcript files. `brief`
-composes optional log, document, and session pointers.
+constructed query and emits scored snippets. `memory sessions` uses fixed-string search over raw
+transcript files. `brief` composes optional log, document, and session pointers.
+
+The runtime is a single Python 3.10+ standard-library executable. `recollindex` and `recollq` are
+the index/search boundary; `rg` is used only for session counting. Session JSON is parsed in
+Python, preferring message text/content over titles. No runtime LLM, network call, `jq`, or
+`iconv` is involved.
 
 ## CLI contract
 
@@ -49,17 +54,19 @@ Incremental `recollindex -c ~/memory/etc/recoll`; `--rebuild` uses `-z`. Creates
 least two, stopwords are dropped, and recoll receives
 `(title:t1 OR ...) OR (t1 OR ...)`. The result is ranked and deduplicated, at most `N`.
 
-Default output is `absolute-path:line:text`. The line is the first literal query match, else the
-first line matching any query token, else the first non-empty line for a stemming-only recoll match.
-`--paths` returns absolute paths only; `--snippets` is an alias for the default. Zero hits exit 0. A
-missing index exits 3.
+Default output is `absolute-path:line:text`. Candidate lines are scored by exact query phrase,
+distinct query-token coverage, token frequency, and heading preference; ties prefer the earlier
+line. When no literal token line exists, stemming-only matches fall back to the first non-empty
+line. `--paths` returns absolute paths only; `--snippets` is an alias for the default. Zero hits
+exit 0. A missing index exits 3.
 
 ### `memory sessions [--limit N] <query...>`
 
 `N` defaults to 5; valid range 1–20. Searches `~/.kimi-code/sessions`, `~/.omp/agent/sessions`, and
-`~/.jcode/sessions` with fixed-string matching. Only `.json`, `.jsonl`, and `.log` are read. The
-output is `path<TAB>snippet`, at most 300 bytes, with control characters removed. Ranking is match
-count, then path. Transcripts are never modified.
+`~/.jcode/sessions` with fixed-string matching. Only `.json`, `.jsonl`, and `.log` are read. JSON
+snippets prefer message `text` or `content` over a session `title`. The output is
+`path<TAB>snippet`, at most 300 bytes, with control characters removed. Ranking is match count,
+then path. Transcripts are never modified.
 
 ### `memory brief <project> [--max-bytes N]`
 

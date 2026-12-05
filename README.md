@@ -43,6 +43,20 @@ memory doctor                          # dependency, config, and index checks
 The index lives at `~/memory/index/recoll`. Deleting it loses only the index. Source files and
 session stores are never modified.
 
+## Implementation
+
+`bin/memory` is a single Python 3.10+ standard-library CLI. It calls `recollindex` and `recollq`;
+`memory sessions` also uses `rg` for fast raw-log counting. No `jq` or `iconv` is required.
+
+`find` defaults to `path:line:text`. Candidate lines are scored by exact query phrase, distinct
+query-token coverage, token frequency, and heading preference; a stemming-only match falls back to
+the first non-empty line. `--paths` keeps the bare-path form used by benchmarks.
+
+Session JSON is parsed natively. Snippet extraction prefers message `text` or `content` over a
+session `title`, truncates to 300 UTF-8 bytes, and removes control characters.
+
+The acceptance and benchmark harnesses remain Bash scripts under `tests/`.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -69,9 +83,9 @@ session stores are never modified.
 package, or the index configuration.
 
 `memory find` builds an any-term query over title and body, drops a small stopword list, and returns
-paths. `memory sessions` searches `~/.kimi-code/sessions`, `~/.omp/agent/sessions`, and
-`~/.jcode/sessions` when those stores exist. `memory brief` composes recent log lines, document
-paths, and session paths; it is optional.
+ranked `path:line:text` hits; `--paths` returns paths only. `memory sessions` searches
+`~/.kimi-code/sessions`, `~/.omp/agent/sessions`, and `~/.jcode/sessions` when those stores exist.
+`memory brief` composes recent log lines, document paths, and session paths; it is optional.
 
 ## Agent policy
 
