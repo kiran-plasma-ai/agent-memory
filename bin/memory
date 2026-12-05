@@ -73,8 +73,29 @@ def terms(text: str) -> list[str]:
     return found
 
 
+def parse_bounded(value: str, low: int, high: int, message: str) -> int:
+    if not re.fullmatch(r"[0-9]+", value):
+        raise CliError(message, 2)
+    number = int(value)
+    if not low <= number <= high:
+        raise CliError(message, 2)
+    return number
+
+
 def child_env() -> dict[str, str]:
     return dict(os.environ)
+
+
+def run_capture(command: list[str], error: str) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            env=child_env(),
+        )
+    except OSError as exc:
+        raise CliError(error, 4) from exc
 
 
 def find_paths(limit: int, query: str) -> list[str]:
@@ -93,7 +114,7 @@ def find_paths(limit: int, query: str) -> list[str]:
     else:
         recoll_query = query
 
-    proc = subprocess.run(
+    proc = run_capture(
         [
             "recollq",
             "-c",
@@ -103,13 +124,10 @@ def find_paths(limit: int, query: str) -> list[str]:
             f"0-{limit}",
             recoll_query,
         ],
-        capture_output=True,
-        text=True,
-        env=child_env(),
+        "find failed",
     )
     if proc.returncode != 0:
         raise CliError("find failed", 4)
-
     paths: list[str] = []
     seen: set[str] = set()
     for raw in proc.stdout.splitlines():
@@ -173,9 +191,9 @@ def session_dirs() -> list[Path]:
     return [path for path in candidates if path.is_dir()]
 
 
-def first_json_text(value: Any) -> str | None:
+def find_string_field(value: Any, keys: tuple[str, ...]) -> str | None:
     if isinstance(value, dict):
-        for key in ("text", "content", "title"):
+        for key in keys:
             item = value.get(key)
             if isinstance(item, str):
                 return item
@@ -185,19 +203,29 @@ def first_json_text(value: Any) -> str | None:
     else:
         return None
     for child in children:
-        found = first_json_text(child)
+        found = find_string_field(child, keys)
         if found is not None:
             return found
     return None
 
 
+def first_json_text(value: Any) -> str | None:
+    text = find_string_field(value, ("text", "content"))
+    if text is not None:
+        return text
+    return find_string_field(value, ("title",))
+
+
 def first_matching_line(path: str, query: str) -> str:
-    proc = subprocess.run(
-        ["rg", "-i", "-m1", "--no-filename", "-F", "--", query, path],
-        capture_output=True,
-        text=True,
-        env=child_env(),
-    )
+    try:
+        proc = subprocess.run(
+            ["rg", "-i", "-m1", "--no-filename", "-F", "--", query, path],
+            capture_output=True,
+            text=True,
+            env=child_env(),
+        )
+    except OSError:
+        return ""
     if proc.returncode not in (0, 1):
         return ""
     lines = proc.stdout.splitlines()
@@ -218,7 +246,7 @@ def session_hits(limit: int, query: str) -> list[tuple[str, str]]:
     if not dirs:
         return []
 
-    proc = subprocess.run(
+    proc = run_capture(
         [
             "rg",
             "-c",
@@ -240,9 +268,7 @@ def session_hits(limit: int, query: str) -> list[tuple[str, str]]:
             query,
             *[str(path) for path in dirs],
         ],
-        capture_output=True,
-        text=True,
-        env=child_env(),
+        "rg not found",
     )
     if proc.returncode not in (0, 1):
         return []
@@ -289,10 +315,11 @@ def config_value(key: str) -> str:
         text = (CONF / "recoll.conf").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
+    pattern = re.compile(rf"^\s*{re.escape(key)}\s*=\s*(.*)$")
     for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith(f"{key} ="):
-            return stripped.split("=", 1)[1].strip()
+        match = pattern.match(line)
+        if match:
+            return match.group(1).strip()
     return ""
 
 
@@ -318,7 +345,10 @@ def cmd_index(args: list[str]) -> int:
         raise CliError(f"cannot create {DB}", 5) from None
     command = ["recollindex", "-z" if rebuild else "", "-c", str(CONF)]
     command = [part for part in command if part]
-    return subprocess.run(command, env=child_env()).returncode
+    try:
+        return subprocess.run(command, env=child_env()).returncode
+    except OSError as exc:
+        raise CliError("recollindex not found", 4) from exc
 
 
 def cmd_find(args: list[str]) -> int:
@@ -331,10 +361,10 @@ def cmd_find(args: list[str]) -> int:
         if arg == "--limit":
             if index + 1 >= len(args):
                 raise CliError("find: --limit needs a value", 2)
-            limit_text = args[index + 1]
+            limit = parse_bounded(args[index + 1], 1, 100, "find: invalid limit")
             index += 2
         elif arg.startswith("--limit="):
-            limit_text = arg.split("=", 1)[1]
+            limit = parse_bounded(arg.split("=", 1)[1], 1, 100, "find: invalid limit")
             index += 1
         elif arg == "--paths":
             show_paths = True
@@ -350,12 +380,6 @@ def cmd_find(args: list[str]) -> int:
         else:
             query_parts.append(arg)
             index += 1
-        if arg in ("--limit",) or arg.startswith("--limit="):
-            if not re.fullmatch(r"[0-9]+", limit_text) or not 1 <= int(limit_text) <= 100:
-                raise CliError("find: invalid limit", 2)
-            limit = int(limit_text)
-    else:
-        limit_text = str(limit)
 
     query = " ".join(query_parts)
     if not query_parts or not query.strip():
@@ -379,10 +403,10 @@ def cmd_sessions(args: list[str]) -> int:
         if arg == "--limit":
             if index + 1 >= len(args):
                 raise CliError("sessions: --limit needs a value", 2)
-            limit_text = args[index + 1]
+            limit = parse_bounded(args[index + 1], 1, 20, "sessions: invalid limit")
             index += 2
         elif arg.startswith("--limit="):
-            limit_text = arg.split("=", 1)[1]
+            limit = parse_bounded(arg.split("=", 1)[1], 1, 20, "sessions: invalid limit")
             index += 1
         elif arg == "--":
             query_parts.extend(args[index + 1 :])
@@ -392,10 +416,6 @@ def cmd_sessions(args: list[str]) -> int:
         else:
             query_parts.append(arg)
             index += 1
-        if arg in ("--limit",) or arg.startswith("--limit="):
-            if not re.fullmatch(r"[0-9]+", limit_text) or not 1 <= int(limit_text) <= 20:
-                raise CliError("sessions: invalid limit", 2)
-            limit = int(limit_text)
 
     query = " ".join(query_parts)
     if not query_parts or not query.strip():
@@ -406,7 +426,7 @@ def cmd_sessions(args: list[str]) -> int:
 
 
 def truncate_brief(text: str, maximum: int) -> str:
-    if len(text.encode("utf-8")) <= maximum:
+    if len((text + "\n").encode("utf-8")) <= maximum:
         return text
     limit = maximum - 20
     used = 0
@@ -430,14 +450,13 @@ def cmd_brief(args: list[str]) -> int:
         if arg == "--max-bytes":
             if index + 1 >= len(args):
                 raise CliError("brief: --max-bytes needs a value", 2)
-            maximum_text = args[index + 1]
+            maximum = parse_bounded(args[index + 1], 1000, 20000, "brief: invalid max-bytes")
             index += 2
         elif arg.startswith("--max-bytes="):
-            maximum_text = arg.split("=", 1)[1]
+            maximum = parse_bounded(arg.split("=", 1)[1], 1000, 20000, "brief: invalid max-bytes")
             index += 1
         elif arg == "--":
             index += 1
-            continue
         elif arg.startswith("-"):
             raise CliError(f"brief: unknown option {arg}", 2)
         else:
@@ -445,10 +464,6 @@ def cmd_brief(args: list[str]) -> int:
                 raise CliError(f"brief: extra project {arg}", 2)
             project = arg
             index += 1
-        if arg in ("--max-bytes",) or arg.startswith("--max-bytes="):
-            if not re.fullmatch(r"[0-9]+", maximum_text) or not 1000 <= int(maximum_text) <= 20000:
-                raise CliError("brief: invalid max-bytes", 2)
-            maximum = int(maximum_text)
 
     if not project:
         raise CliError("brief: missing project", 2)
@@ -497,11 +512,11 @@ def cmd_log(args: list[str]) -> int:
     if not text.strip():
         raise CliError("log: empty text", 2)
     text = text.replace("\r", " ").replace("\n", " ")
-    ROOT.mkdir(parents=True, exist_ok=True)
     try:
+        ROOT.mkdir(parents=True, exist_ok=True)
         os.chmod(ROOT, 0o700)
-    except OSError:
-        pass
+    except OSError as exc:
+        raise CliError(f"cannot create {ROOT}", 5) from exc
     line = f"- {datetime.date.today().isoformat()}: {text}"
     try:
         with LOG.open("a", encoding="utf-8") as handle:
