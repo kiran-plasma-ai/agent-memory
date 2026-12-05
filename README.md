@@ -15,7 +15,7 @@ network call. Files are the source of truth; the index is disposable and rebuild
 ## Install
 
 ```sh
-git clone <clone-url> ~/memory      # replace <clone-url>
+git clone https://github.com/kiran-plasma-ai/agent-memory.git ~/memory
 cd ~/memory
 mkdir -p etc/recoll
 cp etc/recoll/recoll.conf.example etc/recoll/recoll.conf
