@@ -1,0 +1,13 @@
+[Unit]
+Description=Update the memory recoll index
+Documentation=file:%h/memory/README.md
+After=default.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/memory/bin/memory index
+WorkingDirectory=%h/memory
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+TimeoutStartSec=15min

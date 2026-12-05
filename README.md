@@ -64,6 +64,23 @@ kimi-code.
 - **Read-only sources.** `memory` writes only `log.md` (and the disposable index).
 - **Pull, not push.** Retrieve on demand; do not inject a fixed summary every session.
 
+## Optional periodic indexing
+
+The repo ships a user systemd timer that runs `memory index` every 15 minutes:
+
+```sh
+mkdir -p ~/.config/systemd/user
+ln -sf ~/memory/etc/systemd/user/memory-index.service ~/.config/systemd/user/
+ln -sf ~/memory/etc/systemd/user/memory-index.timer   ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now memory-index.timer
+systemctl --user list-timers memory-index.timer
+```
+
+The unit assumes the repo is installed at `~/memory` (the CLI's root). It is an incremental
+one-shot, not a real-time monitor. With `Linger=no`, the timer runs while your user manager is
+active; `Persistent=true` catches up on the next login.
+
 ## Tests
 
 ```sh

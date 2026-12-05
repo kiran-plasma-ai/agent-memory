@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodically update the memory recoll index
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+RandomizedDelaySec=30s
+AccuracySec=1min
+Unit=memory-index.service
+
+[Install]
+WantedBy=timers.target
