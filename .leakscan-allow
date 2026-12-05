@@ -1,0 +1,9 @@
+# Reviewed false positives: synthetic test fixtures and security-config prose.
+# None of these are real credentials; they are denylist configs, test data,
+# or prose about secret exclusion.
+.leakscan-allow:.*
+tests/fixtures/proj/.env:.*
+etc/recoll/recoll.conf.example:.*
+tests/acceptance.sh:.*
+README.md:.*secret.*
+docs/DESIGN.md:.*secret.*
