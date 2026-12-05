@@ -85,6 +85,34 @@ paths, and session paths; it is optional.
 Copy the block verbatim into a project's `AGENTS.md`. Internal wire-level tests motivated this
 policy; the test harness and private corpus are not part of this repository.
 
+## Benchmarks
+
+Internal before/after results. The harness, private corpus, and raw rows are not in this
+repository, so treat these as directional rather than reproducible public benchmarks.
+
+Retrieval, 50 private probes. Baseline: 1,393 docs with duplicate mirrors. Final: 1,234 docs after
+mirror exclusion and front-matter metadata indexing.
+
+| | r@1 | r@5 | MRR |
+|---|---:|---:|---:|
+| Baseline | 0.72 | 1.00 | 0.827 |
+| Final | **0.80** | **1.00** | **0.884** |
+
+Agent context, wire-level cumulative prompt tokens on two knowledge tasks:
+
+| Harness | No memory | Pull-only | Pull vs no memory | Push-brief vs pull |
+|---|---:|---:|---:|---:|
+| jcode | 164,381 | 58,739 | −64% | +21% |
+| omp | 138,046 | 58,472 | −58% | +34% |
+| kimi | 194,012 | 73,114 | −62% | +61% |
+
+Pull-only won 12/12 pull-vs-push comparisons across three reps on jcode and omp. All clean cells
+were correct. On a memory-irrelevant coding task, pull cost about 0; mandatory push added 4.4% on
+omp and 21.8% on kimi (jcode skipped the brief). Setup: qwen4-35b-a3b, jcode/omp/kimi, two lookup
+tasks plus one micro-task. This is a small internal study, not a general benchmark.
+
+Public smoke test: `tests/public-bench.sh` scores r@1 5/5 and r@5 5/5 on the fixture corpus.
+
 ## Design
 
 - **Files are the source of truth.** The index is a derived view and can be rebuilt.

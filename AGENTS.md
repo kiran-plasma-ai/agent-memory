@@ -10,7 +10,16 @@ behaviour.
 - Source documents and session stores are read-only. `memory` writes only `log.md` and its index.
 - No network, vector store, LLM, or new database of record at runtime.
 - Keep the CLI deterministic and offline.
-- Use the pull-only policy in `AGENTS-block.txt`; do not reintroduce a mandatory `brief`/`log`.
+
+## Memory policy
+
+`AGENTS-block.txt` is the default: expose `memory find` and `memory sessions`, use them when a
+task may depend on prior work, skip them when it does not, and keep `brief`/`log` optional. Do not
+reintroduce a mandatory brief or per-session log. On lookup tasks the mandatory brief measured
+21–61% more cumulative prompt tokens than pull-only, with no correctness gain.
+
+When changing retrieval, run `bash tests/acceptance.sh` and `bash tests/public-bench.sh`. Do not
+change a published benchmark number without rerunning the internal harness.
 
 ## Checks
 
