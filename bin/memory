@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -u
+# cron/remote sessions often run with a POSIX locale, which makes recoll reject or
+# split accented query terms. Keep bilingual queries UTF-8 by default.
+case "${LC_ALL:-${LANG:-}}" in ""|C|POSIX) export LC_ALL=C.UTF-8;; esac
 VERSION=1.0.0
 ROOT="$HOME/memory"
 CONF="$ROOT/etc/recoll"
@@ -91,21 +94,21 @@ cmd_index(){
 }
 
 cmd_find(){
-  local n=10
+  local n=10 args=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --limit) [ "$#" -ge 2 ] || die "find: --limit needs a value" 2; n="$2"; shift 2;;
       --limit=*) n="${1#*=}"; shift;;
-      --) shift; break;;
+      --) shift; while [ "$#" -gt 0 ]; do args+=("$1"); shift; done;;
       -*) die "find: unknown option $1" 2;;
-      *) break;;
+      *) args+=("$1"); shift;;
     esac
   done
   [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 100 ] || die "find: invalid limit" 2
-  [ "$#" -gt 0 ] || die "find: missing query" 2
-  [[ "$*" =~ [^[:space:]] ]] || die "find: missing query" 2
+  [ "${#args[@]}" -gt 0 ] || die "find: missing query" 2
+  [[ "${args[*]}" =~ [^[:space:]] ]] || die "find: missing query" 2
   local out
-  out=$(find_paths "$n" "$@"); local rc=$?
+  out=$(find_paths "$n" "${args[@]}"); local rc=$?
   case "$rc" in
     0) printf '%s\n' "$out" | sed '/^$/d';;
     3) die "index missing; run 'memory index'" 3;;
@@ -114,21 +117,21 @@ cmd_find(){
 }
 
 cmd_sessions(){
-  local n=5
+  local n=5 args=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --limit) [ "$#" -ge 2 ] || die "sessions: --limit needs a value" 2; n="$2"; shift 2;;
       --limit=*) n="${1#*=}"; shift;;
-      --) shift; break;;
+      --) shift; while [ "$#" -gt 0 ]; do args+=("$1"); shift; done;;
       -*) die "sessions: unknown option $1" 2;;
-      *) break;;
+      *) args+=("$1"); shift;;
     esac
   done
   [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 20 ] || die "sessions: invalid limit" 2
-  [ "$#" -gt 0 ] || die "sessions: missing query" 2
-  [[ "$*" =~ [^[:space:]] ]] || die "sessions: missing query" 2
+  [ "${#args[@]}" -gt 0 ] || die "sessions: missing query" 2
+  [[ "${args[*]}" =~ [^[:space:]] ]] || die "sessions: missing query" 2
   local out
-  out=$(session_hits "$n" "$@"); local rc=$?
+  out=$(session_hits "$n" "${args[@]}"); local rc=$?
   [ "$rc" -eq 2 ] && die "sessions: missing query" 2
   [ "$rc" -eq 4 ] && die "rg not found" 4
   [ -n "$out" ] && printf '%s\n' "$out"
