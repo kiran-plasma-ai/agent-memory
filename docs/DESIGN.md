@@ -43,12 +43,16 @@ composes optional log, document, and session pointers.
 Incremental `recollindex -c ~/memory/etc/recoll`; `--rebuild` uses `-z`. Creates the index with mode
 `0700` if absent. Does not write to configured topdirs.
 
-### `memory find [--limit N] <query...>`
+### `memory find [--limit N] [--paths] <query...>`
 
 `N` defaults to 10; valid range 1–100. The query is reduced to alphanumeric tokens of length at
 least two, stopwords are dropped, and recoll receives
-`(title:t1 OR ...) OR (t1 OR ...)`. The result is ranked, deduplicated absolute paths, at most `N`.
-Zero hits exit 0. A missing index exits 3.
+`(title:t1 OR ...) OR (t1 OR ...)`. The result is ranked and deduplicated, at most `N`.
+
+Default output is `absolute-path:line:text`. The line is the first literal query match, else the
+first line matching any query token, else the first non-empty line for a stemming-only recoll match.
+`--paths` returns absolute paths only; `--snippets` is an alias for the default. Zero hits exit 0. A
+missing index exits 3.
 
 ### `memory sessions [--limit N] <query...>`
 

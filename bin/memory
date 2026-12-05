@@ -17,7 +17,7 @@ db_ready(){ [ -f "$DB/iamglass" ]; }
 usage(){ cat <<'EOF'
 usage: memory <command> [args]
   index [--rebuild]                 update the recoll index
-  find [--limit N] <query...>       ranked paths from the index
+  find [--limit N] [--paths] <query...>  ranked path:line:text; --paths for paths only
   sessions [--limit N] <query...>   search raw agent session logs
   brief <project> [--max-bytes N]   session-start brief
   log <text...>                     append one dated log line
@@ -93,12 +93,32 @@ cmd_index(){
   return $?
 }
 
+emit_snippets(){
+  local query="$1"
+  local -a words=()
+  mapfile -t words < <(terms "$query")
+  local path hit
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    hit=$(rg --no-filename -n -i -F --max-count 1 -- "$query" "$path" 2>/dev/null | head -n 1)
+    if [ -z "$hit" ] && [ "${#words[@]}" -gt 0 ]; then
+      hit=$(rg --no-filename -n -i --max-count 1 -e "${words[@]}" -- "$path" 2>/dev/null | head -n 1)
+    fi
+    if [ -z "$hit" ]; then
+      hit=$(awk 'NF {print NR ":" $0; exit}' "$path" 2>/dev/null)
+    fi
+    printf '%s:%s\n' "$path" "$hit"
+  done
+}
+
 cmd_find(){
-  local n=10 args=()
+  local n=10 args=() format=snippets
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --limit) [ "$#" -ge 2 ] || die "find: --limit needs a value" 2; n="$2"; shift 2;;
       --limit=*) n="${1#*=}"; shift;;
+      --paths) format=path; shift;;
+      --snippets|--rg) format=snippets; shift;;
       --) shift; while [ "$#" -gt 0 ]; do args+=("$1"); shift; done;;
       -*) die "find: unknown option $1" 2;;
       *) args+=("$1"); shift;;
@@ -110,7 +130,12 @@ cmd_find(){
   local out
   out=$(find_paths "$n" "${args[@]}"); local rc=$?
   case "$rc" in
-    0) printf '%s\n' "$out" | sed '/^$/d';;
+    0) if [ "$format" = snippets ]; then
+         have rg || die "snippets: rg not found" 4
+         emit_snippets "${args[*]}" <<< "$out"
+       else
+         printf '%s\n' "$out" | sed '/^$/d'
+       fi;;
     3) die "index missing; run 'memory index'" 3;;
     *) die "find failed" 4;;
   esac

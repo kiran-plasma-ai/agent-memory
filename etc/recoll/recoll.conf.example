@@ -1,7 +1,10 @@
-# Copy to etc/recoll/recoll.conf. Start with the repo itself; add your document roots.
+# memory recoll index configuration.
+# topdirs is the only host-specific key. Keep dbdir, stemming, and exclusions
+# identical on every host.
 topdirs = ~/memory
 dbdir = ~/memory/index/recoll
+indexstemminglanguages = english hungarian
 # Keep the index, config, tests, and binaries out of the corpus.
-skippedPaths = ~/memory/index ~/memory/etc/recoll ~/memory/backups ~/memory/briefs ~/memory/tests ~/memory/bin
-# Name-based secret exclusions; not a content scanner.
-skippedNames+ = .git .hg .svn node_modules target .venv venv site-packages __pycache__ .cache dist build .omp .kimi-code .codex .claude .jcode .env* *.pem *.key id_rsa* credentials* *.lock .ssh .gnupg .aws .azure .kube .password-store .netrc .git-credentials *.p12 *.pfx *.jks *.kdbx *.age *.gpg *.pgp service-account*.json
+skippedPaths = ~/memory/index ~/memory/etc/recoll ~/memory/backups ~/memory/briefs ~/memory/tests ~/memory/bin ~/ultra/wiki-content/notes
+# Name-based secret/cache exclusions; not a content scanner.
+skippedNames+ = .git .hg .svn node_modules target .venv venv site-packages __pycache__ .cache dist build .omp .kimi-code .codex .claude .jcode .local .config .cargo .bun .npm .npm-global .bundle .venvs .duckdb .kiran .oh-my-zsh .rustup .env* *.pem *.key id_rsa* credentials* *.lock .ssh .gnupg .aws .azure .kube .password-store .netrc .git-credentials *.p12 *.pfx *.jks *.kdbx *.age *.gpg *.pgp service-account*.json .bash_history .zsh_history .python_history .npmrc .pypirc .htpasswd* .pki .coder .arrs_storage .ollama .openclaw .openfang .ib-mcp .camofox .camoufox .task .timewarrior .xerj .xerj-state .ima64 .links .global_macro_data .mypy_cache .pytest_cache .ruff_cache .hypothesis .tox .nox .coverage htmlcov .nyc_output .next .nuxt .turbo .parcel-cache .svelte-kit .angular .gradle .m2 .ivy2 .sbt .stack-work .terraform .serverless .yarn .pnpm-store _site .docusaurus .eggs *.egg-info opt thirdparty old

@@ -47,14 +47,16 @@ printf '%s\n' "$out" | grep -qv '^ok:' && rc=1
 chk "R1 doctor" "$rc" "$out"
 
 # R4: find output shape
-paths=$("$BIN" find --limit 5 talajmechanika 2>/dev/null)
+paths=$("$BIN" find --paths --limit 5 talajmechanika 2>/dev/null)
 count=$(printf '%s\n' "$paths" | sed '/^$/d' | wc -l)
 badpath=0
 while IFS= read -r p; do [ -z "$p" ] || [ -f "$p" ] || badpath=1; done <<< "$paths"
 titles=0; printf '%s\n' "$paths" | grep -q '#' && titles=1
 chk "R4 find paths" "$([ "$count" -ge 2 ] && [ "$badpath" -eq 0 ] && [ "$titles" -eq 0 ]; echo $?)" "count=$count badpath=$badpath titles=$titles"
-one=$("$BIN" find --limit 1 talajmechanika 2>/dev/null)
+one=$("$BIN" find --paths --limit 1 talajmechanika 2>/dev/null)
 chk "R4 limit" "$([ "$(printf '%s\n' "$one" | sed '/^$/d' | wc -l)" -eq 1 ]; echo $?)"
+snip=$("$BIN" find --limit 1 talajmechanika 2>/dev/null)
+chk "R4 default snippets" "$(printf '%s\n' "$snip" | grep -Eq '^/.*:[0-9]+:'; echo $?)" "snip='$snip'"
 out=$("$BIN" find "What is the alpha needle content?" 2>/dev/null)
 chk "R4 natural query" "$(printf '%s\n' "$out" | grep -q 'alpha.md'; echo $?)" "out='$out'"
 out=$("$BIN" find numeric-tag-marker 2>/dev/null)

@@ -33,7 +33,7 @@ memory doctor
 
 ```sh
 memory index [--rebuild]               # update or rebuild the recoll index
-memory find [--limit N] <query...>     # ranked absolute paths
+memory find [--limit N] [--paths] <query...>  # ranked path:line:text; --paths for paths only
 memory sessions [--limit N] <query...> # session path plus bounded snippet
 memory brief <project> [--max-bytes N] # optional session-start brief
 memory log <text...>                   # append one dated line to log.md
@@ -163,7 +163,7 @@ the private 50-probe quality benchmark.
 - `skippedNames+` excludes common secret names, but it cannot find secrets inside ordinary files.
 - `memory sessions` reads transcripts read-only and prints bounded snippets; it never copies or
   uploads them.
-- `find` returns paths only. `brief` is optional and path-oriented.
+- `find` returns ranked `path:line:text` snippets; `--paths` returns paths only. `brief` is optional and path-oriented.
 - A public synthetic smoke benchmark is included; the private quality benchmark and A/B harness
   are not, because they depend on a local corpus and session store.
 

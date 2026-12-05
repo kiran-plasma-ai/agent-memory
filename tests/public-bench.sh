@@ -27,7 +27,7 @@ r5=0
 while IFS=$'\t' read -r id query gold; do
   [ "$id" = id ] && continue
   total=$((total + 1))
-  out=$("$MEM/bin/memory" find --limit 5 "$query" 2>/dev/null || true)
+  out=$("$MEM/bin/memory" find --paths --limit 5 "$query" 2>/dev/null || true)
   rank=$(printf '%s\n' "$out" | grep -nxF "$CORPUS/$gold" | cut -d: -f1 | head -n1)
   [ "$rank" = 1 ] && r1=$((r1 + 1))
   [ -n "$rank" ] && r5=$((r5 + 1))
