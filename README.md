@@ -66,7 +66,7 @@ kimi-code.
 
 ## Optional periodic indexing
 
-The repo ships a user systemd timer that runs `memory index` every 15 minutes:
+The repo ships a user systemd timer that runs `memory index` every 5 minutes:
 
 ```sh
 mkdir -p ~/.config/systemd/user

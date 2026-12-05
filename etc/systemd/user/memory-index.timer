@@ -2,7 +2,7 @@
 Description=Periodically update the memory recoll index
 
 [Timer]
-OnCalendar=*:0/15
+OnCalendar=*:0/5
 Persistent=true
 RandomizedDelaySec=30s
 AccuracySec=1min
