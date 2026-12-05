@@ -10,7 +10,7 @@ network call. Files are the source of truth; the index is disposable and rebuild
 - `recoll` with the markdown-filter fixes used here. Tested with Arch `recoll 1.46.2-4`.
   The system `rclmd.py` must index front-matter title/description and handle numeric YAML tags and
   malformed front matter. Older or upstream builds may silently drop markdown bodies.
-- `bash`, `recollq`, `recollindex`, `rg`, `jq`, `iconv`, `coreutils`
+- `python3` (3.10+), `recollq`, `recollindex`, `rg`, `coreutils`; `bash` for the test scripts.
 
 ## Install
 
@@ -146,7 +146,8 @@ timer runs while your user manager is active. `Persistent=true` catches up on th
 ```sh
 bash tests/acceptance.sh    # temp HOME, fixture corpus, no writes to live ~/memory
 bash tests/public-bench.sh  # synthetic retrieval smoke over the same fixtures
-bash -n bin/memory tests/acceptance.sh tests/public-bench.sh
+python3 -m py_compile bin/memory
+bash -n tests/acceptance.sh tests/public-bench.sh
 ```
 
 The acceptance suite covers exit codes, permissions, brief shape and degradation, secret-name

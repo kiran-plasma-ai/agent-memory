@@ -57,6 +57,8 @@ one=$("$BIN" find --paths --limit 1 talajmechanika 2>/dev/null)
 chk "R4 limit" "$([ "$(printf '%s\n' "$one" | sed '/^$/d' | wc -l)" -eq 1 ]; echo $?)"
 snip=$("$BIN" find --limit 1 talajmechanika 2>/dev/null)
 chk "R4 default snippets" "$(printf '%s\n' "$snip" | grep -Eq '^/.*:[0-9]+:'; echo $?)" "snip='$snip'"
+body=$("$BIN" find "numeric tag marker" 2>/dev/null)
+chk "R4 snippet line choice" "$(printf '%s\n' "$body" | grep -q 'numeric-tag-marker body'; echo $?)" "out='$body'"
 out=$("$BIN" find "What is the alpha needle content?" 2>/dev/null)
 chk "R4 natural query" "$(printf '%s\n' "$out" | grep -q 'alpha.md'; echo $?)" "out='$out'"
 out=$("$BIN" find numeric-tag-marker 2>/dev/null)

@@ -26,7 +26,8 @@ change a published benchmark number without rerunning the internal harness.
 ```sh
 bash tests/acceptance.sh
 bash tests/public-bench.sh
-bash -n bin/memory tests/acceptance.sh tests/public-bench.sh
+python3 -m py_compile bin/memory
+bash -n tests/acceptance.sh tests/public-bench.sh
 ```
 
 Run them after changing the CLI or acceptance contract.

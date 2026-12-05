@@ -1,267 +1,603 @@
-#!/usr/bin/env bash
-set -u
-# cron/remote sessions often run with a POSIX locale, which makes recoll reject or
-# split accented query terms. Keep bilingual queries UTF-8 by default.
-case "${LC_ALL:-${LANG:-}}" in ""|C|POSIX) export LC_ALL=C.UTF-8;; esac
-VERSION=1.0.0
-ROOT="$HOME/memory"
-CONF="$ROOT/etc/recoll"
-DB="$ROOT/index/recoll"
-LOG="$ROOT/log.md"
-STOP="a an the and or of to in on for with from that this these those is are was were be been being what which who whom whose how why when where does do did can could should would may might will about into over under than then there their they it its as at by not no if but so we you i milyen melyik melyek mi mit ki kit hol mikor miért hogyan van vannak volt voltak kell lehet csak nem is meg de hogy mint az egy és ezt azt aki amely amelyek ez ezek"
+#!/usr/bin/env python3
+"""File-first memory search CLI over recoll/Xapian."""
 
-die(){ printf 'memory: %s\n' "$1" >&2; exit "${2:-4}"; }
-have(){ command -v "$1" >/dev/null 2>&1; }
-db_ready(){ [ -f "$DB/iamglass" ]; }
+from __future__ import annotations
 
-usage(){ cat <<'EOF'
-usage: memory <command> [args]
+import datetime
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Iterable
+
+VERSION = "1.0.0"
+HOME = Path.home()
+ROOT = HOME / "memory"
+CONF = ROOT / "etc" / "recoll"
+DB = ROOT / "index" / "recoll"
+LOG = ROOT / "log.md"
+STOP = set(
+    """a an the and or of to in on for with from that this these those is are was were
+    be been being what which who whom whose how why when where does do did can could
+    should would may might will about into over under than then there their they it
+    its as at by not no if but so we you i milyen melyik melyek mi mit ki kit hol
+    mikor miért hogyan van vannak volt voltak kell lehet csak nem is meg de hogy mint
+    az egy és ezt azt aki amely amelyek ez ezek""".split()
+)
+TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+
+if (os.environ.get("LC_ALL") or os.environ.get("LANG") or "") in ("", "C", "POSIX"):
+    # Keep bilingual query terms intact when a caller supplies a POSIX locale.
+    os.environ["LC_ALL"] = "C.UTF-8"
+
+
+class CliError(Exception):
+    """A user-facing command failure with an exit code."""
+
+    def __init__(self, message: str, code: int = 4) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def have(command: str) -> bool:
+    return shutil.which(command) is not None
+
+
+def db_ready() -> bool:
+    return (DB / "iamglass").is_file()
+
+
+def usage() -> str:
+    return """usage: memory <command> [args]
   index [--rebuild]                 update the recoll index
   find [--limit N] [--paths] <query...>  ranked path:line:text; --paths for paths only
   sessions [--limit N] <query...>   search raw agent session logs
   brief <project> [--max-bytes N]   session-start brief
   log <text...>                     append one dated log line
-  doctor                            check dependencies and layout
-EOF
-}
+  doctor                            check dependencies and layout"""
 
-terms(){ printf '%s\n' "$*" | grep -oE '[[:alnum:]]{2,}' | awk -v s=" $STOP " 'BEGIN{n=split(s,a," ");for(i=1;i<=n;i++)stop[a[i]]=1}{w=tolower($0);if(!(w in stop)&&!seen[w]++)print w}'; }
 
-find_paths(){
-  local n=$1; shift
-  [ "$#" -gt 0 ] || return 2
-  have recollq || return 4
-  db_ready || return 3
-  local raw tq bq
-  local ts; ts=$(terms "$*")
-  if [ -n "$ts" ]; then
-    tq=$(printf '%s\n' "$ts" | sed 's/^/title:/' | paste -sd'|' - | sed 's/|/ OR /g')
-    bq=$(printf '%s\n' "$ts" | paste -sd'|' - | sed 's/|/ OR /g')
-    raw=$(recollq -c "$CONF" --paths-only -n "0-$n" "($tq) OR ($bq)" 2>/dev/null) || return 4
-  else
-    raw=$(recollq -c "$CONF" --paths-only -n "0-$n" "$@" 2>/dev/null) || return 4
-  fi
-  printf '%s\n' "$raw" | sed '/^$/d;s|^file://||' | awk '!s[$0]++'
-}
+def terms(text: str) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for raw in TOKEN_RE.findall(text):
+        word = raw.casefold()
+        if len(word) < 2 or word in STOP or word in seen:
+            continue
+        seen.add(word)
+        found.append(word)
+    return found
 
-session_hits(){
-  local n=$1; shift
-  [ "$#" -gt 0 ] || return 2
-  have rg || return 4
-  local q="$*" dirs=() out line f count snip i=0 key rank t
-  local -A seen=()
-  [ -d "$HOME/.kimi-code/sessions" ] && dirs+=("$HOME/.kimi-code/sessions")
-  [ -d "$HOME/.omp/agent/sessions" ] && dirs+=("$HOME/.omp/agent/sessions")
-  [ -d "$HOME/.jcode/sessions" ] && dirs+=("$HOME/.jcode/sessions")
-  [ ${#dirs[@]} -eq 0 ] && return 0
-  out=$(rg -c -i -F --glob '*.json' --glob '*.jsonl' --glob '*.log' --glob '!*.bak' --glob '!changes.jsonl' --glob '!edit-stats/**' -- "$q" "${dirs[@]}" 2>/dev/null) || true
-  [ -n "$out" ] || return 0
-  rank=$(mktemp) || return 4
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    count=${line##*:}; f=${line%:*}
-    case "$f" in */session_*.json) [ -f "${f%.json}.journal.jsonl" ] && continue;; esac
-    printf '%s\t%s\n' "$count" "$f" >> "$rank"
-  done <<< "$out"
-  while IFS=$'\t' read -r count f; do
-    key=$f; case "$f" in
-      */session_*.journal.jsonl|*/session_*.json) key=$(basename "$f"); key=${key%.journal.jsonl}; key=${key%.json};;
-    esac
-    [ -n "${seen[$key]:-}" ] && continue; seen[$key]=1
-    line=$(rg -i -m1 -F -- "$q" "$f" 2>/dev/null | head -n1) || true
-    if [ -n "$line" ] && { [[ "$f" == *.json ]] || [[ "$f" == *.jsonl ]]; }; then
-      t=$(printf '%s\n' "$line" | jq -r '.. | .text? // .content? // .title? // empty | select(type == "string")' 2>/dev/null | head -n1) || true
-      [ -n "$t" ] && line=$t
-    fi
-    snip=$(printf '%s' "$line" | LC_ALL=C cut -c1-300 | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null | tr -d '\000-\011\013-\037')
-    printf '%s\t%s\n' "$f" "$snip"
-    i=$((i+1)); [ "$i" -ge "$n" ] && break
-  done < <(sort -t$'\t' -k1,1nr -k2,2 "$rank" | head -n "$n")
-  rm -f "$rank"
-}
 
-cmd_index(){
-  local rebuild=0
-  while [ "$#" -gt 0 ]; do
-    case "$1" in --rebuild) rebuild=1; shift;; *) die "index: unknown option $1" 2;; esac
-  done
-  [ -f "$CONF/recoll.conf" ] || die "missing config: $CONF/recoll.conf" 4
-  have recollindex || die "recollindex not found" 4
-  mkdir -p "$DB" || die "cannot create $DB" 5
-  chmod 700 "$ROOT" "$ROOT/index" "$DB" "$CONF" 2>/dev/null || true
-  if [ "$rebuild" -eq 1 ]; then recollindex -z -c "$CONF"; else recollindex -c "$CONF"; fi
-  return $?
-}
+def child_env() -> dict[str, str]:
+    return dict(os.environ)
 
-emit_snippets(){
-  local query="$1"
-  local -a words=()
-  mapfile -t words < <(terms "$query")
-  local path hit
-  while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    hit=$(rg --no-filename -n -i -F --max-count 1 -- "$query" "$path" 2>/dev/null | head -n 1)
-    if [ -z "$hit" ] && [ "${#words[@]}" -gt 0 ]; then
-      hit=$(rg --no-filename -n -i --max-count 1 -e "${words[@]}" -- "$path" 2>/dev/null | head -n 1)
-    fi
-    if [ -z "$hit" ]; then
-      hit=$(awk 'NF {print NR ":" $0; exit}' "$path" 2>/dev/null)
-    fi
-    printf '%s:%s\n' "$path" "$hit"
-  done
-}
 
-cmd_find(){
-  local n=10 args=() format=snippets
-  while [ "$#" -gt 0 ]; do
-    case "$1" in
-      --limit) [ "$#" -ge 2 ] || die "find: --limit needs a value" 2; n="$2"; shift 2;;
-      --limit=*) n="${1#*=}"; shift;;
-      --paths) format=path; shift;;
-      --snippets|--rg) format=snippets; shift;;
-      --) shift; while [ "$#" -gt 0 ]; do args+=("$1"); shift; done;;
-      -*) die "find: unknown option $1" 2;;
-      *) args+=("$1"); shift;;
-    esac
-  done
-  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 100 ] || die "find: invalid limit" 2
-  [ "${#args[@]}" -gt 0 ] || die "find: missing query" 2
-  [[ "${args[*]}" =~ [^[:space:]] ]] || die "find: missing query" 2
-  local out
-  out=$(find_paths "$n" "${args[@]}"); local rc=$?
-  case "$rc" in
-    0) if [ "$format" = snippets ]; then
-         have rg || die "snippets: rg not found" 4
-         emit_snippets "${args[*]}" <<< "$out"
-       else
-         printf '%s\n' "$out" | sed '/^$/d'
-       fi;;
-    3) die "index missing; run 'memory index'" 3;;
-    *) die "find failed" 4;;
-  esac
-}
+def find_paths(limit: int, query: str) -> list[str]:
+    if not query:
+        raise CliError("find: missing query", 2)
+    if not have("recollq"):
+        raise CliError("find failed", 4)
+    if not db_ready():
+        raise CliError("index missing; run 'memory index'", 3)
 
-cmd_sessions(){
-  local n=5 args=()
-  while [ "$#" -gt 0 ]; do
-    case "$1" in
-      --limit) [ "$#" -ge 2 ] || die "sessions: --limit needs a value" 2; n="$2"; shift 2;;
-      --limit=*) n="${1#*=}"; shift;;
-      --) shift; while [ "$#" -gt 0 ]; do args+=("$1"); shift; done;;
-      -*) die "sessions: unknown option $1" 2;;
-      *) args+=("$1"); shift;;
-    esac
-  done
-  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 20 ] || die "sessions: invalid limit" 2
-  [ "${#args[@]}" -gt 0 ] || die "sessions: missing query" 2
-  [[ "${args[*]}" =~ [^[:space:]] ]] || die "sessions: missing query" 2
-  local out
-  out=$(session_hits "$n" "${args[@]}"); local rc=$?
-  [ "$rc" -eq 2 ] && die "sessions: missing query" 2
-  [ "$rc" -eq 4 ] && die "rg not found" 4
-  [ -n "$out" ] && printf '%s\n' "$out"
-  return 0
-}
+    words = terms(query)
+    if words:
+        title = " OR ".join(f"title:{word}" for word in words)
+        body = " OR ".join(words)
+        recoll_query = f"({title}) OR ({body})"
+    else:
+        recoll_query = query
 
-cmd_brief(){
-  local max=6000 project=""
-  while [ "$#" -gt 0 ]; do
-    case "$1" in
-      --max-bytes) [ "$#" -ge 2 ] || die "brief: --max-bytes needs a value" 2; max="$2"; shift 2;;
-      --max-bytes=*) max="${1#*=}"; shift;;
-      --) shift;;
-      -*) die "brief: unknown option $1" 2;;
-      *) [ -z "$project" ] || die "brief: extra project $1" 2; project="$1"; shift;;
-    esac
-  done
-  [[ "$max" =~ ^[0-9]+$ ]] && [ "$max" -ge 1000 ] && [ "$max" -le 20000 ] || die "brief: invalid max-bytes" 2
-  [ -n "$project" ] || die "brief: missing project" 2
-  [[ "$project" =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] && [ "$project" != . ] && [ "$project" != .. ] || die "brief: invalid project" 2
-  local docs docs_all sess recent out
-  docs_all=$(find_paths 50 "$project") || docs_all=""
-  docs=$(printf '%s\n' "$docs_all" | grep -F -- "$HOME/$project/" | head -n 5) || true
-  [ -n "$docs" ] || docs=$(printf '%s\n' "$docs_all" | head -n 5)
-  sess=$(session_hits 3 "$project" | cut -f1) || sess=""
-  if [ -f "$LOG" ]; then
-    recent=$(grep -iF -- "$project" "$LOG" | tail -n 3) || true
-    [ -n "$recent" ] || recent=$(tail -n 3 "$LOG")
-  else
-    recent=""
-  fi
-  out=$(printf '# Brief: %s\n## Recent\n%s\n## Docs\n%s\n## Sessions\n%s' \
-    "$project" "${recent:-(none)}" "${docs:-(none)}" "${sess:-(none)}")
-  local bytes
-  bytes=$(printf '%s\n' "$out" | wc -c)
-  if [ "$bytes" -gt "$max" ]; then
-    out=$(printf '%s\n' "$out" | LC_ALL=C awk -v m=$((max-20)) \
-      'BEGIN{b=0}{l=length($0)+1;if(b+l>m){print "[truncated]";exit}print;b+=l}')
-  fi
-  printf '%s\n' "$out"
-}
+    proc = subprocess.run(
+        [
+            "recollq",
+            "-c",
+            str(CONF),
+            "--paths-only",
+            "-n",
+            f"0-{limit}",
+            recoll_query,
+        ],
+        capture_output=True,
+        text=True,
+        env=child_env(),
+    )
+    if proc.returncode != 0:
+        raise CliError("find failed", 4)
 
-cmd_log(){
-  [ "$#" -gt 0 ] || die "log: missing text" 2
-  local text="$*"
-  [[ "$text" =~ ^[[:space:]]*$ ]] && die "log: empty text" 2
-  text=${text//$'\n'/ }; text=${text//$'\r'/ }
-  mkdir -p "$ROOT" || die "cannot create $ROOT" 5
-  chmod 700 "$ROOT" 2>/dev/null || true
-  local line
-  line=$(printf -- '- %s: %s' "$(date +%F)" "$text")
-  printf '%s\n' "$line" >> "$LOG" || die "cannot write $LOG" 5
-  chmod 600 "$LOG" 2>/dev/null || true
-  printf '%s\n' "$line"
-}
+    paths: list[str] = []
+    seen: set[str] = set()
+    for raw in proc.stdout.splitlines():
+        path = raw.strip()
+        if path.startswith("file://"):
+            path = path[7:]
+        if path and path not in seen:
+            seen.add(path)
+            paths.append(path)
+    return paths
 
-cmd_doctor(){
-  local f=0 dbdir top p mode
-  ck(){ local n=$1; shift; if "$@" >/dev/null 2>&1; then printf 'ok: %s\n' "$n"; else printf 'fail: %s — check failed\n' "$n"; f=1; fi; }
-  for c in bash recollq recollindex rg jq iconv; do
-    if have "$c"; then printf 'ok: %s\n' "$c"; else printf 'fail: %s — not found\n' "$c"; f=1; fi
-  done
-  ck config test -f "$CONF/recoll.conf"
-  dbdir=$(sed -n 's/^[[:space:]]*dbdir[[:space:]]*=[[:space:]]*//p' "$CONF/recoll.conf" 2>/dev/null | head -n1)
-  dbdir="${dbdir/#\~/$HOME}"
-  if [ -n "$dbdir" ] && [ -f "$dbdir/iamglass" ]; then
-    printf 'ok: index\n'
-  else
-    printf 'fail: index — missing or empty\n'; f=1
-  fi
-  top=$(sed -n 's/^[[:space:]]*topdirs[[:space:]]*=[[:space:]]*//p' "$CONF/recoll.conf" 2>/dev/null | head -n1)
-  if [ -z "$top" ]; then
-    printf 'fail: topdirs — empty\n'; f=1
-  else
-    local topok=1
-    for p in $top; do
-      p="${p/#\~/$HOME}"
-      [ -d "$p" ] || { printf 'fail: topdir — %s missing\n' "$p"; f=1; topok=0; }
-    done
-    [ "$topok" -eq 1 ] && printf 'ok: topdirs\n'
-  fi
-  if [ -w "$LOG" ] || { [ ! -e "$LOG" ] && [ -w "$ROOT" ]; }; then printf 'ok: log\n'; else printf 'fail: log — not writable\n'; f=1; fi
-  if [ -n "$dbdir" ] && [ -d "$dbdir" ]; then
-    mode=$(stat -c '%a' "$dbdir" 2>/dev/null || echo unknown)
-    if [ "$mode" = 700 ]; then printf 'ok: index-mode\n'; else printf 'fail: index-mode — %s\n' "$mode"; f=1; fi
-  fi
-  return "$f"
-}
 
-main(){
-  case "${1:-}" in
-    --version) printf 'memory %s\n' "$VERSION"; return 0;;
-    --help|-h|help) usage; return 0;;
-    '') usage >&2; return 2;;
-  esac
-  local cmd="$1"; shift
-  case "$cmd" in
-    index) cmd_index "$@";;
-    find) cmd_find "$@";;
-    sessions) cmd_sessions "$@";;
-    brief) cmd_brief "$@";;
-    log) cmd_log "$@";;
-    doctor) cmd_doctor "$@";;
-    *) die "unknown command: $cmd" 2;;
-  esac
-}
-main "$@"
-exit $?
+def best_line(path: str, query: str, words: list[str]) -> tuple[int, str] | None:
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+    needle = query.casefold().strip()
+    first: tuple[int, str] | None = None
+    best: tuple[tuple[int, int, int, int, int], int, str] | None = None
+    for lineno, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if first is None:
+            first = (lineno, line)
+        lowered = line.casefold()
+        exact = int(bool(needle) and needle in lowered)
+        matched = [word for word in words if word in lowered]
+        if not exact and not matched:
+            continue
+        frequency = sum(lowered.count(word) for word in words)
+        heading = int(stripped.startswith("#"))
+        score = (exact, len(matched), frequency, heading, -lineno)
+        if best is None or score > best[0]:
+            best = (score, lineno, line)
+    if best is not None:
+        return best[1], best[2]
+    return first
+
+
+def snippet_lines(paths: Iterable[str], query: str) -> list[str]:
+    words = terms(query)
+    out: list[str] = []
+    for path in paths:
+        found = best_line(path, query, words)
+        if found is None:
+            out.append(f"{path}:1:")
+        else:
+            out.append(f"{path}:{found[0]}:{found[1]}")
+    return out
+
+
+def session_dirs() -> list[Path]:
+    candidates = (
+        HOME / ".kimi-code" / "sessions",
+        HOME / ".omp" / "agent" / "sessions",
+        HOME / ".jcode" / "sessions",
+    )
+    return [path for path in candidates if path.is_dir()]
+
+
+def first_json_text(value: Any) -> str | None:
+    if isinstance(value, dict):
+        for key in ("text", "content", "title"):
+            item = value.get(key)
+            if isinstance(item, str):
+                return item
+        children: Iterable[Any] = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return None
+    for child in children:
+        found = first_json_text(child)
+        if found is not None:
+            return found
+    return None
+
+
+def first_matching_line(path: str, query: str) -> str:
+    proc = subprocess.run(
+        ["rg", "-i", "-m1", "--no-filename", "-F", "--", query, path],
+        capture_output=True,
+        text=True,
+        env=child_env(),
+    )
+    if proc.returncode not in (0, 1):
+        return ""
+    lines = proc.stdout.splitlines()
+    return lines[0] if lines else ""
+
+
+def clean_snippet(line: str) -> str:
+    raw = line.encode("utf-8", "replace")[:300].decode("utf-8", "ignore")
+    return re.sub(r"[\x00-\x09\x0b-\x1f]", "", raw)
+
+
+def session_hits(limit: int, query: str) -> list[tuple[str, str]]:
+    if not query:
+        raise CliError("sessions: missing query", 2)
+    if not have("rg"):
+        raise CliError("rg not found", 4)
+    dirs = session_dirs()
+    if not dirs:
+        return []
+
+    proc = subprocess.run(
+        [
+            "rg",
+            "-c",
+            "-i",
+            "-F",
+            "--glob",
+            "*.json",
+            "--glob",
+            "*.jsonl",
+            "--glob",
+            "*.log",
+            "--glob",
+            "!*.bak",
+            "--glob",
+            "!changes.jsonl",
+            "--glob",
+            "!edit-stats/**",
+            "--",
+            query,
+            *[str(path) for path in dirs],
+        ],
+        capture_output=True,
+        text=True,
+        env=child_env(),
+    )
+    if proc.returncode not in (0, 1):
+        return []
+
+    ranked: list[tuple[int, str]] = []
+    for line in proc.stdout.splitlines():
+        if ":" not in line:
+            continue
+        path, count_text = line.rsplit(":", 1)
+        try:
+            count = int(count_text)
+        except ValueError:
+            continue
+        if path.endswith(".json") and Path(path[:-5] + ".journal.jsonl").is_file():
+            continue
+        ranked.append((count, path))
+
+    results: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for _count, path in sorted(ranked, key=lambda item: (-item[0], item[1])):
+        name = Path(path).name
+        key = name.replace(".journal.jsonl", "").replace(".json", "") if name.startswith("session_") else path
+        if key in seen:
+            continue
+        seen.add(key)
+        line = first_matching_line(path, query)
+        if path.endswith((".json", ".jsonl")):
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                parsed = None
+            if parsed is not None:
+                text = first_json_text(parsed)
+                if text is not None:
+                    line = text
+        results.append((path, clean_snippet(line)))
+        if len(results) >= limit:
+            break
+    return results
+
+
+def config_value(key: str) -> str:
+    try:
+        text = (CONF / "recoll.conf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(f"{key} ="):
+            return stripped.split("=", 1)[1].strip()
+    return ""
+
+
+def cmd_index(args: list[str]) -> int:
+    rebuild = False
+    for arg in args:
+        if arg == "--rebuild":
+            rebuild = True
+        else:
+            raise CliError(f"index: unknown option {arg}", 2)
+    if not (CONF / "recoll.conf").is_file():
+        raise CliError(f"missing config: {CONF / 'recoll.conf'}", 4)
+    if not have("recollindex"):
+        raise CliError("recollindex not found", 4)
+    try:
+        DB.mkdir(parents=True, exist_ok=True)
+        for path in (ROOT, ROOT / "index", DB, CONF):
+            try:
+                os.chmod(path, 0o700)
+            except OSError:
+                pass
+    except OSError:
+        raise CliError(f"cannot create {DB}", 5) from None
+    command = ["recollindex", "-z" if rebuild else "", "-c", str(CONF)]
+    command = [part for part in command if part]
+    return subprocess.run(command, env=child_env()).returncode
+
+
+def cmd_find(args: list[str]) -> int:
+    limit = 10
+    show_paths = False
+    query_parts: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--limit":
+            if index + 1 >= len(args):
+                raise CliError("find: --limit needs a value", 2)
+            limit_text = args[index + 1]
+            index += 2
+        elif arg.startswith("--limit="):
+            limit_text = arg.split("=", 1)[1]
+            index += 1
+        elif arg == "--paths":
+            show_paths = True
+            index += 1
+        elif arg in ("--snippets", "--rg"):
+            show_paths = False
+            index += 1
+        elif arg == "--":
+            query_parts.extend(args[index + 1 :])
+            break
+        elif arg.startswith("-"):
+            raise CliError(f"find: unknown option {arg}", 2)
+        else:
+            query_parts.append(arg)
+            index += 1
+        if arg in ("--limit",) or arg.startswith("--limit="):
+            if not re.fullmatch(r"[0-9]+", limit_text) or not 1 <= int(limit_text) <= 100:
+                raise CliError("find: invalid limit", 2)
+            limit = int(limit_text)
+    else:
+        limit_text = str(limit)
+
+    query = " ".join(query_parts)
+    if not query_parts or not query.strip():
+        raise CliError("find: missing query", 2)
+    paths = find_paths(limit, query)
+    if show_paths:
+        for path in paths:
+            print(path)
+    else:
+        for line in snippet_lines(paths, query):
+            print(line)
+    return 0
+
+
+def cmd_sessions(args: list[str]) -> int:
+    limit = 5
+    query_parts: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--limit":
+            if index + 1 >= len(args):
+                raise CliError("sessions: --limit needs a value", 2)
+            limit_text = args[index + 1]
+            index += 2
+        elif arg.startswith("--limit="):
+            limit_text = arg.split("=", 1)[1]
+            index += 1
+        elif arg == "--":
+            query_parts.extend(args[index + 1 :])
+            break
+        elif arg.startswith("-"):
+            raise CliError(f"sessions: unknown option {arg}", 2)
+        else:
+            query_parts.append(arg)
+            index += 1
+        if arg in ("--limit",) or arg.startswith("--limit="):
+            if not re.fullmatch(r"[0-9]+", limit_text) or not 1 <= int(limit_text) <= 20:
+                raise CliError("sessions: invalid limit", 2)
+            limit = int(limit_text)
+
+    query = " ".join(query_parts)
+    if not query_parts or not query.strip():
+        raise CliError("sessions: missing query", 2)
+    for path, snippet in session_hits(limit, query):
+        print(f"{path}\t{snippet}")
+    return 0
+
+
+def truncate_brief(text: str, maximum: int) -> str:
+    if len(text.encode("utf-8")) <= maximum:
+        return text
+    limit = maximum - 20
+    used = 0
+    kept: list[str] = []
+    for line in text.splitlines():
+        size = len((line + "\n").encode("utf-8"))
+        if used + size > limit:
+            break
+        kept.append(line)
+        used += size
+    kept.append("[truncated]")
+    return "\n".join(kept)
+
+
+def cmd_brief(args: list[str]) -> int:
+    maximum = 6000
+    project = ""
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--max-bytes":
+            if index + 1 >= len(args):
+                raise CliError("brief: --max-bytes needs a value", 2)
+            maximum_text = args[index + 1]
+            index += 2
+        elif arg.startswith("--max-bytes="):
+            maximum_text = arg.split("=", 1)[1]
+            index += 1
+        elif arg == "--":
+            index += 1
+            continue
+        elif arg.startswith("-"):
+            raise CliError(f"brief: unknown option {arg}", 2)
+        else:
+            if project:
+                raise CliError(f"brief: extra project {arg}", 2)
+            project = arg
+            index += 1
+        if arg in ("--max-bytes",) or arg.startswith("--max-bytes="):
+            if not re.fullmatch(r"[0-9]+", maximum_text) or not 1000 <= int(maximum_text) <= 20000:
+                raise CliError("brief: invalid max-bytes", 2)
+            maximum = int(maximum_text)
+
+    if not project:
+        raise CliError("brief: missing project", 2)
+    if not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]*", project) or project in (".", ".."):
+        raise CliError("brief: invalid project", 2)
+
+    try:
+        docs_all = find_paths(50, project)
+    except CliError:
+        docs_all = []
+    prefix = str(HOME / project) + "/"
+    docs = [path for path in docs_all if path.startswith(prefix)][:5]
+    if not docs:
+        docs = docs_all[:5]
+
+    try:
+        sessions = [path for path, _snippet in session_hits(3, project)]
+    except CliError:
+        sessions = []
+
+    recent_lines: list[str] = []
+    try:
+        log_lines = LOG.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        log_lines = []
+    if log_lines:
+        recent_lines = [line for line in log_lines if project.casefold() in line.casefold()][-3:]
+        if not recent_lines:
+            recent_lines = log_lines[-3:]
+
+    recent_text = "\n".join(recent_lines) if recent_lines else "(none)"
+    docs_text = "\n".join(docs) if docs else "(none)"
+    sessions_text = "\n".join(sessions) if sessions else "(none)"
+    text = (
+        f"# Brief: {project}\n## Recent\n{recent_text}\n"
+        f"## Docs\n{docs_text}\n## Sessions\n{sessions_text}"
+    )
+    print(truncate_brief(text, maximum))
+    return 0
+
+
+def cmd_log(args: list[str]) -> int:
+    if not args:
+        raise CliError("log: missing text", 2)
+    text = " ".join(args)
+    if not text.strip():
+        raise CliError("log: empty text", 2)
+    text = text.replace("\r", " ").replace("\n", " ")
+    ROOT.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(ROOT, 0o700)
+    except OSError:
+        pass
+    line = f"- {datetime.date.today().isoformat()}: {text}"
+    try:
+        with LOG.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+        os.chmod(LOG, 0o600)
+    except OSError:
+        raise CliError(f"cannot write {LOG}", 5) from None
+    print(line)
+    return 0
+
+
+def cmd_doctor(_args: list[str]) -> int:
+    failed = False
+
+    def check(label: str, ok: bool) -> None:
+        nonlocal failed
+        if ok:
+            print(f"ok: {label}")
+        else:
+            print(f"fail: {label} — check failed")
+            failed = True
+
+    for command in ("python3", "recollq", "recollindex", "rg"):
+        if have(command):
+            print(f"ok: {command}")
+        else:
+            print(f"fail: {command} — not found")
+            failed = True
+
+    check("config", (CONF / "recoll.conf").is_file())
+    dbdir_text = config_value("dbdir")
+    dbdir = Path(os.path.expanduser(dbdir_text)) if dbdir_text else None
+    check("index", bool(dbdir and (dbdir / "iamglass").is_file()))
+
+    topdirs = config_value("topdirs").split()
+    if not topdirs:
+        print("fail: topdirs — empty")
+        failed = True
+    else:
+        top_ok = True
+        for raw in topdirs:
+            path = Path(os.path.expanduser(raw))
+            if not path.is_dir():
+                print(f"fail: topdir — {path} missing")
+                failed = True
+                top_ok = False
+        if top_ok:
+            print("ok: topdirs")
+
+    writable = LOG.exists() and os.access(LOG, os.W_OK)
+    writable = writable or (not LOG.exists() and os.access(ROOT, os.W_OK))
+    check("log", writable)
+
+    if dbdir and dbdir.is_dir():
+        try:
+            mode = stat.S_IMODE(dbdir.stat().st_mode)
+        except OSError:
+            mode = 0
+        if mode == 0o700:
+            print("ok: index-mode")
+        else:
+            print(f"fail: index-mode — {mode:o}")
+            failed = True
+    return 1 if failed else 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        print(usage(), file=sys.stderr)
+        return 2
+    if argv[0] == "--version":
+        print(f"memory {VERSION}")
+        return 0
+    if argv[0] in ("--help", "-h", "help"):
+        print(usage())
+        return 0
+
+    command = argv[0]
+    rest = argv[1:]
+    handlers = {
+        "index": cmd_index,
+        "find": cmd_find,
+        "sessions": cmd_sessions,
+        "brief": cmd_brief,
+        "log": cmd_log,
+        "doctor": cmd_doctor,
+    }
+    handler = handlers.get(command)
+    if handler is None:
+        raise CliError(f"unknown command: {command}", 2)
+    return handler(rest)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except CliError as exc:
+        print(f"memory: {exc}", file=sys.stderr)
+        sys.exit(exc.code)
