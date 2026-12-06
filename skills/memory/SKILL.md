@@ -1,61 +1,49 @@
 ---
 name: memory
 description: >
-  Use the local file-first memory CLI to retrieve project documents and prior
-  agent-session evidence. Pull-only: query when the task may depend on prior
-  work; do not preload or summarize it every session.
+  Use the local memory CLI to find project documents and prior agent-session
+  evidence. Pull-only: query when prior work may matter; do not preload every session.
 ---
 # Memory
 
-`memory` is a local recoll/Xapian search tool over configured project files and
-read-only agent-session logs. It has no network, model, or fact-extraction step.
-Use it as retrieval, not as an authority; read the cited source before relying on it.
+`memory` is local recoll/Xapian search over configured project files and read-only
+agent-session logs. Treat hits as pointers, not answers.
 
-## When to use
-
-Use it when the task may depend on prior work or project knowledge:
+## Use when
 
 - a decision, requirement, or bug may already be documented;
-- the user refers to an earlier session, note, or analysis;
-- you need the canonical file before editing or creating a note.
+- the user refers to earlier work or a prior session;
+- you need the canonical file before editing or writing a note.
 
-Skip it for self-contained code changes, exact string work, or tasks with no
-project-history dependency. Do not paste a brief or note into context by default.
+Skip it for exact-string work or self-contained code changes; use `rg` instead.
 
 ## Commands
 
 ```sh
-memory find "<2-6 distinctive terms>"          # ranked path:line:text
-memory find --paths "<query>"                  # paths only, for scripts
-memory sessions "<query>"                      # prior session transcripts
-memory brief <project>                         # optional session-start pointer
-memory log "<one-line outcome>"                # optional durable writeback
-memory index [--rebuild]                       # refresh/rebuild the index
-memory doctor                                  # deps/config/index check
+memory find "<2-6 distinctive terms>"   # ranked path:line:text
+memory find --paths "<query>"           # paths only, for scripts
+memory sessions "<query>"               # prior session transcripts
+memory brief <project>                  # optional session-start pointer
+memory log "<one-line outcome>"         # optional writeback
+memory index [--rebuild]                # refresh or rebuild
+memory doctor                           # dependency/config/index check
 ```
 
-`find` returns ranked `path:line:text`. Open the cited file and read the surrounding
-section; the line is a pointer, not the answer. `sessions` snippets are bounded and
-heuristic; open the transcript if the evidence matters.
+## Reading hits
 
-## Query practice
-
-- Use the domain nouns from the task, not the whole sentence.
-- Try a second query with a synonym, identifier, or filename stem if the first misses.
-- Use `--paths` when you need a machine-readable list; use default snippets when reading.
-- If `memory` exits 3, run `memory index`. If it exits 4 or retrieval fails, continue
-  without blocking the task.
+- Open the cited file around the line; the snippet is not the answer.
+- `sessions` snippets are bounded and heuristic; open the transcript for evidence.
+- `--paths` is for scripts; default snippets are for reading.
+- Exit 3: run `memory index`. Other failures: continue without blocking the task.
 
 ## Writeback
 
-- Before creating an analysis or report, search for an existing file that covers it.
-- Update that source in place instead of creating a near-duplicate.
+- Search before creating; update the existing source instead of near-duplicates.
 - `memory log` is optional and one line; do not append a session report.
-- The index is derived; source files remain the source of truth.
 
 ## Boundaries
 
-- Session stores and source files are read-only to `memory`.
-- The index is local and may contain private text; do not upload or paste it.
-- `brief` is optional. The default policy is pull-only: no mandatory preload.
-- The acceptance suite covers CLI behavior, not semantic truth.
+- Sources and session stores are read-only; the index is derived.
+- The index may contain private text; do not upload or paste it.
+- `brief` is optional; the policy is pull-only.
+- Acceptance tests verify CLI behavior, not semantic truth.
