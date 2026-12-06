@@ -52,6 +52,18 @@ def main() -> int:
             f'{{"type":"session","cwd":"{home / "beta"}"}}\n'
             '{"text":"alpha unique-needle beta workspace"}\n',
         )
+        # omp tool logs live under a session directory; their parent .jsonl carries cwd.
+        write(omp / "-alpha" / "session_bad" / "local" / "0.log", "log-needle-bad\n")
+        write(omp / "-alpha" / "session_good" / "local" / "0.log", "log-needle-good\n")
+        write(
+            omp / "-alpha-sub" / "session_nested.jsonl",
+            '{"type":"session","cwd":"/tmp/elsewhere/alpha/sub"}\n'
+            '{"text":"log-needle-nested"}\n',
+        )
+        write(
+            omp / "-alpha-sub" / "session_nested" / "local" / "0.log",
+            "log-needle-nested\n",
+        )
 
         write(home / "alpha" / "alpha.md", "alpha needle project document\n")
         write(home / "beta" / "beta.md", "beta only project document\n")
@@ -77,6 +89,35 @@ def main() -> int:
         beta = mem.sessions("unique-needle", working_dirs=[home / "beta"])
         assert [hit.path for hit in beta] == [str(omp / "-beta" / "session_beta.jsonl")]
         assert mem.sessions("unique-needle", working_dirs=[home / "gamma"]) == []
+
+        # omp tool logs must inherit the parent session cwd, not bucket basename.
+        assert mem.sessions("log-needle-bad", working_dirs=[home / "alpha"]) == []
+        good_log = mem.sessions("log-needle-good", working_dirs=[home / "alpha"])
+        assert [hit.path for hit in good_log] == [
+            str(omp / "-alpha" / "session_good" / "local" / "0.log")
+        ]
+        nested = mem.sessions(
+            "log-needle-nested",
+            working_dirs=[Path("/tmp/elsewhere/alpha/sub")],
+        )
+        assert str(omp / "-alpha-sub" / "session_nested" / "local" / "0.log") in {
+            hit.path for hit in nested
+        }
+
+        # Importing the library must not mutate the caller's locale.
+        locale_env = dict(os.environ, LC_ALL="C", PYTHONPATH=str(ROOT))
+        locale = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import os, memory; print(os.environ.get('LC_ALL'))",
+            ],
+            capture_output=True,
+            text=True,
+            env=locale_env,
+            check=False,
+        )
+        assert locale.stdout.strip() == "C", locale.stdout
 
         # Scoped brief: only alpha docs, alpha log lines, alpha sessions.
         scoped = mem.brief("alpha", working_dirs=[home / "alpha"])

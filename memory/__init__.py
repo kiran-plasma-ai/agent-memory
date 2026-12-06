@@ -25,9 +25,6 @@ STOP = set(
     az egy és ezt azt aki amely amelyek ez ezek""".split()  # noqa: SIM905
 )
 
-if (os.environ.get("LC_ALL") or os.environ.get("LANG") or "") in ("", "C", "POSIX"):
-    os.environ["LC_ALL"] = "C.UTF-8"
-
 
 class MemoryError(Exception):
     """Missing index, dependency, or configuration."""
@@ -50,7 +47,10 @@ def _have(command: str) -> bool:
 
 
 def _env() -> dict[str, str]:
-    return dict(os.environ)
+    env = dict(os.environ)
+    if (env.get("LC_ALL") or env.get("LANG") or "") in ("", "C", "POSIX"):
+        env["LC_ALL"] = "C.UTF-8"
+    return env
 
 
 def _run_capture(command: list[str], error: str) -> subprocess.CompletedProcess[str]:
@@ -137,32 +137,56 @@ class Memory:
 
     @staticmethod
     def _best_line(path: str, query: str, words: list[str]) -> tuple[int, str] | None:
+        patterns = list(dict.fromkeys([re.escape(query), *(re.escape(word) for word in words)]))
+        command = ["rg", "-n", "-i", "--no-filename"]
+        for pattern in patterns:
+            command.extend(["-e", pattern])
+        command.extend(["--", path])
         try:
-            text = Path(path).read_text(encoding="utf-8", errors="replace")
+            proc = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                env=_env(),
+            )
         except OSError:
-            return None
+            proc = None
         needle = query.casefold().strip()
-        first: tuple[int, str] | None = None
         best: tuple[tuple[int, int, int, int, int], int, str] | None = None
-        for lineno, line in enumerate(text.splitlines(), 1):
-            stripped = line.strip()
-            if not stripped:
-                continue
-            if first is None:
-                first = (lineno, line)
-            lowered = line.casefold()
-            exact = int(bool(needle) and needle in lowered)
-            matched = [word for word in words if word in lowered]
-            if not exact and not matched:
-                continue
-            frequency = sum(lowered.count(word) for word in words)
-            heading = int(stripped.startswith("#"))
-            score = (exact, len(matched), frequency, heading, -lineno)
-            if best is None or score > best[0]:
-                best = (score, lineno, line)
+        if proc is not None and proc.returncode in (0, 1):
+            for row in proc.stdout.splitlines():
+                if ":" not in row:
+                    continue
+                line_no_text, line = row.split(":", 1)
+                try:
+                    lineno = int(line_no_text)
+                except ValueError:
+                    continue
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                lowered = line.casefold()
+                exact = int(bool(needle) and needle in lowered)
+                matched = [word for word in words if word in lowered]
+                if not exact and not matched:
+                    continue
+                frequency = sum(lowered.count(word) for word in words)
+                heading = int(stripped.startswith("#"))
+                score = (exact, len(matched), frequency, heading, -lineno)
+                if best is None or score > best[0]:
+                    best = (score, lineno, line)
         if best is not None:
             return best[1], best[2]
-        return first
+        try:
+            with Path(path).open(encoding="utf-8", errors="replace") as handle:
+                for lineno, line in enumerate(handle, 1):
+                    if line.strip():
+                        return lineno, line.rstrip("\r\n")
+        except OSError:
+            return None
+        return None
 
     def _snippet_lines(self, paths: Iterable[str], query: str) -> list[str]:
         words = self._terms(query)
@@ -294,22 +318,33 @@ class Memory:
         return self._kimi_workspaces
 
     def _omp_cwd(self, path: Path) -> Path | None:
+        candidates = [path]
         try:
-            with path.open(encoding="utf-8", errors="replace") as handle:
-                for _ in range(20):
-                    line = handle.readline()
-                    if not line:
-                        break
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if isinstance(event, dict) and event.get("type") == "session":
-                        cwd = event.get("cwd")
-                        if isinstance(cwd, str):
-                            return Path(cwd)
-        except OSError:
-            return None
+            relative = path.relative_to(self.omp_root)
+        except ValueError:
+            relative = None
+        if relative is not None and len(relative.parts) > 2:
+            candidates.insert(
+                0,
+                self.omp_root / relative.parts[0] / f"{relative.parts[1]}.jsonl",
+            )
+        for candidate in candidates:
+            try:
+                with candidate.open(encoding="utf-8", errors="replace") as handle:
+                    for _ in range(20):
+                        line = handle.readline()
+                        if not line:
+                            break
+                        try:
+                            event = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(event, dict) and event.get("type") == "session":
+                            cwd = event.get("cwd")
+                            if isinstance(cwd, str):
+                                return Path(cwd)
+            except OSError:
+                continue
         return None
 
     def _jcode_working_dir(self, path: Path) -> Path | None:

@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-if not (ROOT / "memory").is_dir():
+if not (ROOT / "memory" / "__init__.py").is_file():
     sys.path.insert(0, "/usr/lib/agent-memory")
 
 from memory import VERSION, Memory, MemoryError

@@ -17,6 +17,7 @@ check() {
   root="$(cd "$startdir/../.." && pwd)"
   cd "$root" || return 1
   bash tests/acceptance.sh
+  python3 tests/library_test.py
 }
 
 package() {

@@ -9,6 +9,7 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"
 MEM="$HOME/memory"
+export MEMORY_ROOT="$MEM"
 CORPUS="$T/corpus"
 mkdir -p "$MEM/etc/recoll" "$MEM/index" "$CORPUS"
 cp -a "$ROOT/tests/fixtures/proj/." "$CORPUS/"
