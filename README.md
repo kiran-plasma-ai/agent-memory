@@ -29,6 +29,41 @@ memory doctor
 `memory` hardcodes `~/memory` as its root. Install it there, or adjust `ROOT` in `bin/memory`.
 `memory doctor` must print only `ok:` lines before you rely on retrieval.
 
+## Arch package
+
+The repository includes an `agent-memory` package under `packaging/arch`. It does not auto-enable
+the timer or create user data.
+
+```sh
+cd packaging/arch
+makepkg -f
+sudo pacman -U agent-memory-1.0.0-1-any.pkg.tar.zst
+
+mkdir -p ~/memory/etc/recoll
+cp /usr/share/agent-memory/recoll.conf.example ~/memory/etc/recoll/recoll.conf
+$EDITOR ~/memory/etc/recoll/recoll.conf       # set topdirs
+chmod 700 ~/memory/etc/recoll
+memory index
+memory doctor
+systemctl --user enable --now memory-index.timer
+```
+
+The package installs `/usr/bin/memory`, the example config, the pull-only AGENTS block, the memory
+skill, docs, and `memory-index.service`/`.timer` under `/usr/lib/systemd/user`.
+
+## Agent skill
+
+The reusable skill is in `skills/memory/SKILL.md`; the package installs it under
+`/usr/share/agent-memory/skills/memory/SKILL.md`.
+
+```sh
+mkdir -p ~/.agents/skills
+cp -r /usr/share/agent-memory/skills/memory ~/.agents/skills/
+```
+
+From a checkout, copy `skills/memory` instead. The skill documents pull-only retrieval, query
+practice, optional writeback, and the boundary between a snippet and its source.
+
 ## Commands
 
 ```sh

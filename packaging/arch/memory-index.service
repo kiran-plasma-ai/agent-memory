@@ -1,0 +1,11 @@
+[Unit]
+Description=Update the agent-memory recoll index
+Documentation=file:/usr/share/doc/agent-memory/README.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/memory index
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+TimeoutStartSec=15min

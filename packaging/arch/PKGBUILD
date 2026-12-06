@@ -1,0 +1,43 @@
+# Maintainer: agent-memory contributors
+pkgname=agent-memory
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="File-first memory CLI for coding agents over recoll/Xapian"
+arch=('any')
+url="https://github.com/kiran-plasma-ai/agent-memory"
+license=('MIT')
+depends=('python' 'recoll' 'ripgrep')
+optdepends=('aspell-en: English stemming' 'aspell-hu: Hungarian stemming')
+checkdepends=('bash')
+source=()
+sha256sums=()
+
+check() {
+  local root
+  root="$(cd "$startdir/../.." && pwd)"
+  cd "$root" || return 1
+  bash tests/acceptance.sh
+}
+
+package() {
+  local root
+  root="$(cd "$startdir/../.." && pwd)"
+
+  install -Dm755 "$root/bin/memory" "$pkgdir/usr/bin/memory"
+  install -Dm644 "$root/etc/recoll/recoll.conf.example" \
+    "$pkgdir/usr/share/agent-memory/recoll.conf.example"
+  install -Dm644 "$root/AGENTS-block.txt" \
+    "$pkgdir/usr/share/agent-memory/AGENTS-block.txt"
+  install -Dm644 "$root/skills/memory/SKILL.md" \
+    "$pkgdir/usr/share/agent-memory/skills/memory/SKILL.md"
+  install -Dm644 "$root/README.md" \
+    "$pkgdir/usr/share/doc/agent-memory/README.md"
+  install -Dm644 "$root/docs/DESIGN.md" \
+    "$pkgdir/usr/share/doc/agent-memory/DESIGN.md"
+  install -Dm644 "$root/LICENSE" \
+    "$pkgdir/usr/share/licenses/agent-memory/LICENSE"
+  install -Dm644 "$startdir/memory-index.service" \
+    "$pkgdir/usr/lib/systemd/user/memory-index.service"
+  install -Dm644 "$startdir/memory-index.timer" \
+    "$pkgdir/usr/lib/systemd/user/memory-index.timer"
+}
