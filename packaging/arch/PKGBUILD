@@ -24,6 +24,8 @@ package() {
   root="$(cd "$startdir/../.." && pwd)"
 
   install -Dm755 "$root/bin/memory" "$pkgdir/usr/bin/memory"
+  install -Dm644 "$root/memory/__init__.py" \
+    "$pkgdir/usr/lib/agent-memory/memory/__init__.py"
   install -Dm644 "$root/etc/recoll/recoll.conf.example" \
     "$pkgdir/usr/share/agent-memory/recoll.conf.example"
   install -Dm644 "$root/AGENTS-block.txt" \

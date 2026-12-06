@@ -92,6 +92,22 @@ session `title`, truncates to 300 UTF-8 bytes, and removes control characters.
 
 The acceptance and benchmark harnesses remain Bash scripts under `tests/`.
 
+## Python API
+
+The package is importable without installation when the repository root is on `sys.path`:
+
+```python
+from pathlib import Path
+from memory import Memory, SessionHit, MemoryError
+
+mem = Memory()                 # $MEMORY_ROOT or ~/memory
+hits = mem.sessions("query", limit=20, working_dirs=[Path("/workspace/project")])
+text = mem.brief("project")    # no trailing newline
+```
+
+`Memory.find`, `.index`, `.log`, and `.doctor` are available too. `sessions` filters
+omp/Kimi/jcode sessions by workspace when `working_dirs` is set; `None` preserves global search.
+
 ## Exit codes
 
 | Code | Meaning |

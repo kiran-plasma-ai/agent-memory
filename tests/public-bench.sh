@@ -11,6 +11,7 @@ MEM="$HOME/memory"
 CORPUS="$T/corpus"
 mkdir -p "$MEM/etc/recoll" "$MEM/index" "$MEM/bin" "$CORPUS"
 cp -a "$ROOT/bin/memory" "$MEM/bin/memory"
+cp -a "$ROOT/memory" "$MEM/memory"
 cp -a "$ROOT/tests/fixtures/proj/." "$CORPUS/"
 cat > "$MEM/etc/recoll/recoll.conf" <<EOF
 topdirs = $CORPUS
