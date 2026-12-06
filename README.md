@@ -103,10 +103,13 @@ from memory import Memory, SessionHit, MemoryError
 mem = Memory()                 # $MEMORY_ROOT or ~/memory
 hits = mem.sessions("query", limit=20, working_dirs=[Path("/workspace/project")])
 text = mem.brief("project")    # no trailing newline
+scoped = mem.brief("project", working_dirs=[Path("/workspace/project")])
 ```
 
 `Memory.find`, `.index`, `.log`, and `.doctor` are available too. `sessions` filters
 omp/Kimi/jcode sessions by workspace when `working_dirs` is set; `None` preserves global search.
+Scoped `brief` limits Docs to those directories, Sessions to those workspaces, and Recent to
+log lines mentioning the project.
 
 ## Exit codes
 

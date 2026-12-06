@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 if not (ROOT / "memory").is_dir():
     sys.path.insert(0, "/usr/lib/agent-memory")
 
-from memory import Memory, MemoryError, VERSION  # noqa: E402
+from memory import VERSION, Memory, MemoryError
 
 
 class CliError(Exception):

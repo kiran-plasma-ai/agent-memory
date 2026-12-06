@@ -9,9 +9,10 @@ import re
 import shutil
 import stat
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 VERSION = "1.0.0"
 TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
@@ -21,7 +22,7 @@ STOP = set(
     should would may might will about into over under than then there their they it
     its as at by not no if but so we you i milyen melyik melyek mi mit ki kit hol
     mikor miért hogyan van vannak volt voltak kell lehet csak nem is meg de hogy mint
-    az egy és ezt azt aki amely amelyek ez ezek""".split()
+    az egy és ezt azt aki amely amelyek ez ezek""".split()  # noqa: SIM905
 )
 
 if (os.environ.get("LC_ALL") or os.environ.get("LANG") or "") in ("", "C", "POSIX"):
@@ -54,7 +55,14 @@ def _env() -> dict[str, str]:
 
 def _run_capture(command: list[str], error: str) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(command, capture_output=True, text=True, env=_env())
+        return subprocess.run(
+            command,
+            check=False,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            env=_env(),
+        )
     except OSError as exc:
         raise MemoryError(error, 4) from exc
 
@@ -121,9 +129,7 @@ class Memory:
         paths: list[str] = []
         seen: set[str] = set()
         for raw in proc.stdout.splitlines():
-            path = raw.strip()
-            if path.startswith("file://"):
-                path = path[7:]
+            path = raw.strip().removeprefix("file://")
             if path and path not in seen:
                 seen.add(path)
                 paths.append(path)
@@ -232,8 +238,10 @@ class Memory:
         try:
             proc = subprocess.run(
                 ["rg", "-i", "-m1", "--no-filename", "-F", "--", query, path],
+                check=False,
                 capture_output=True,
                 text=True,
+                errors="replace",
                 env=_env(),
             )
         except OSError:
@@ -281,7 +289,7 @@ class Memory:
                     for key, value in data.get("workspaces", {}).items()
                     if isinstance(value, dict) and isinstance(value.get("root"), str)
                 }
-            except (OSError, json.JSONDecodeError, AttributeError):
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
                 self._kimi_workspaces = {}
         return self._kimi_workspaces
 
@@ -304,6 +312,33 @@ class Memory:
             return None
         return None
 
+    def _jcode_working_dir(self, path: Path) -> Path | None:
+        candidates = [path]
+        if path.name.endswith(".journal.jsonl"):
+            candidates.insert(
+                0,
+                path.with_name(path.name.replace(".journal.jsonl", ".json")),
+            )
+        for candidate in candidates:
+            try:
+                with candidate.open(encoding="utf-8", errors="replace") as handle:
+                    for _ in range(20):
+                        line = handle.readline()
+                        if not line:
+                            break
+                        try:
+                            event = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(event, dict):
+                            for field in ("working_dir", "cwd"):
+                                value = event.get(field)
+                                if isinstance(value, str):
+                                    return Path(value)
+            except OSError:
+                continue
+        return None
+
     def _workspace_for(self, path_text: str) -> tuple[Path | None, str | None]:
         path = Path(path_text)
         for root, kind in (
@@ -323,24 +358,7 @@ class Memory:
                 root_text = self._kimi_map().get(key)
                 return (Path(root_text) if root_text else None), key
             if kind == "jcode":
-                try:
-                    with path.open(encoding="utf-8", errors="replace") as handle:
-                        for _ in range(20):
-                            line = handle.readline()
-                            if not line:
-                                break
-                            try:
-                                event = json.loads(line)
-                            except json.JSONDecodeError:
-                                continue
-                            if isinstance(event, dict):
-                                for field in ("working_dir", "cwd"):
-                                    value = event.get(field)
-                                    if isinstance(value, str):
-                                        return Path(value), None
-                except OSError:
-                    return None, None
-                return None, None
+                return self._jcode_working_dir(path), None
         return None, None
 
     @staticmethod
@@ -358,8 +376,9 @@ class Memory:
                 try:
                     if workspace.resolve() == path.resolve():
                         return True
-                except OSError:
+                except (OSError, RuntimeError):
                     pass
+            return False
         if bucket and bucket.startswith("-"):
             for path in allowed:
                 if bucket[1:] == path.name:
@@ -427,22 +446,54 @@ class Memory:
         kept.append("[truncated]")
         return "\n".join(kept)
 
-    def brief(self, project: str, max_bytes: int = 6000) -> str:
+    @staticmethod
+    def _under(path_text: str, dirs: list[Path]) -> bool:
+        path = Path(path_text)
+        for directory in dirs:
+            try:
+                path.relative_to(directory)
+                return True
+            except ValueError:
+                pass
+            try:
+                path.resolve().relative_to(directory.resolve())
+                return True
+            except (OSError, RuntimeError, ValueError):
+                pass
+        return False
+
+    def brief(
+        self,
+        project: str,
+        max_bytes: int = 6000,
+        working_dirs: Iterable[str | Path] | None = None,
+    ) -> str:
         """Return the brief text without a trailing newline."""
         if not re.fullmatch(r"[A-Za-z0-9._][A-Za-z0-9._-]*", project) or project in (".", ".."):
             raise ValueError("brief: invalid project")
         if not 1000 <= max_bytes <= 20000:
             raise ValueError("brief: invalid max-bytes")
+        scope = self._allowed_dirs(working_dirs)
         try:
             docs_all = self.find(project, limit=50, paths=True)
         except MemoryError:
             docs_all = []
-        prefix = str(self.home / project) + "/"
-        docs = [path for path in docs_all if path.startswith(prefix)][:5]
-        if not docs:
-            docs = docs_all[:5]
+        if scope is None:
+            prefix = str(self.home / project) + "/"
+            docs = [path for path in docs_all if path.startswith(prefix)][:5]
+            if not docs:
+                docs = docs_all[:5]
+        else:
+            docs = [path for path in docs_all if self._under(path, scope)][:5]
         try:
-            sessions = [hit.path for hit in self.sessions(project, limit=3)]
+            sessions = [
+                hit.path
+                for hit in self.sessions(
+                    project,
+                    limit=3,
+                    working_dirs=scope,
+                )
+            ]
         except MemoryError:
             sessions = []
         try:
@@ -450,13 +501,14 @@ class Memory:
         except OSError:
             log_lines = []
         recent = [line for line in log_lines if project.casefold() in line.casefold()][-3:]
-        if not recent:
+        if scope is None and not recent:
             recent = log_lines[-3:]
+        recent_text = "\n".join(recent) if recent else "(none)"
+        docs_text = "\n".join(docs) if docs else "(none)"
+        sessions_text = "\n".join(sessions) if sessions else "(none)"
         text = (
-            f"# Brief: {project}\n## Recent\n"
-            f"{chr(10).join(recent) if recent else '(none)'}\n"
-            f"## Docs\n{chr(10).join(docs) if docs else '(none)'}\n"
-            f"## Sessions\n{chr(10).join(sessions) if sessions else '(none)'}"
+            f"# Brief: {project}\n## Recent\n{recent_text}\n"
+            f"## Docs\n{docs_text}\n## Sessions\n{sessions_text}"
         )
         return self._truncate_brief(text, max_bytes)
 
@@ -478,7 +530,7 @@ class Memory:
         command = ["recollindex", "-z" if rebuild else "", "-c", str(self.conf)]
         command = [part for part in command if part]
         try:
-            return subprocess.run(command, env=_env()).returncode
+            return subprocess.run(command, check=False, env=_env()).returncode
         except OSError as exc:
             raise MemoryError("recollindex not found", 4) from exc
 
@@ -522,8 +574,14 @@ class Memory:
         add("config", config.is_file())
         dbdir_text = ""
         topdirs_text = ""
+        config_text = ""
         if config.is_file():
-            for line in config.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                config_text = config.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                config_text = ""
+        if config_text:
+            for line in config_text.splitlines():
                 match = re.match(r"^\s*(dbdir|topdirs)\s*=\s*(.*)$", line)
                 if not match:
                     continue
@@ -564,4 +622,4 @@ class Memory:
         return lines, 1 if failed else 0
 
 
-__all__ = ["Memory", "MemoryError", "SessionHit", "VERSION"]
+__all__ = ["VERSION", "Memory", "MemoryError", "SessionHit"]

@@ -72,6 +72,9 @@ then path. Transcripts are never modified.
 
 Optional. Emits `Recent`, `Docs`, and `Sessions` pointers. It truncates at a line boundary and
 never splits UTF-8. If retrieval fails, sections degrade to `(none)` and the command exits 0.
+The library form accepts `working_dirs=...`: Docs are restricted to those directories with no
+global fallback, Sessions use the same workspace filter, and Recent keeps only project-matching
+lines. With no `working_dirs`, bytes match the CLI.
 
 ### `memory log <text...>`
 
