@@ -54,13 +54,16 @@ Incremental `recollindex -c ~/memory/etc/recoll`; `--rebuild` uses `-z`. Creates
 least two, stopwords are dropped, and recoll receives
 `(title:t1 OR ...) OR (t1 OR ...)`. The result is ranked and deduplicated, at most `N`.
 
-Default output is `absolute-path:line:text`. Candidate lines are scored by exact query phrase,
-distinct query-token coverage, token frequency, and heading preference; ties prefer the earlier
-line. Hits with no quotable line (binary or metadata-only) are omitted. Snippet mode fills slots
-left by document hits with `memory sessions` hits, formatted `absolute-path:line:snippet`; session
-search runs only for the remaining slots, and a failing session store leaves document output
-intact. `--paths` returns document paths only; `--snippets` is an alias for the default. Zero hits
-exit 0. A missing index exits 3.
+Default output is `absolute-path:line:text`. Matched lines are grouped into blank-line paragraphs;
+front matter and heading-only paragraphs are de-prioritised. Terms match whole tokens, and a query
+phrase matches only as a contiguous token sequence. The emitted line is the best non-heading line
+in the body paragraph with the most query-token occurrences, then token coverage and line score; a
+stemming-only match falls back to the first non-metadata paragraph. Hits with no quotable line
+(binary or metadata-only) are omitted. Snippet mode fills slots left by document hits with
+`memory sessions` hits, formatted `absolute-path:line:snippet`, only when the document arm returned
+fewer than `N` paths; when it returned `N` paths, unquotable hits are omitted without a session
+backfill, and a failing session store leaves document output intact. `--paths` returns document
+paths only; `--snippets` is an alias for the default. Zero hits exit 0. A missing index exits 3.
 
 ### `memory sessions [--limit N] <query...>`
 

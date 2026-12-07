@@ -83,13 +83,15 @@ session stores are never modified.
 `bin/memory` is a single Python 3.10+ standard-library CLI. It calls `recollindex` and `recollq`;
 `memory sessions` also uses `rg` for fast raw-log counting. No `jq` or `iconv` is required.
 
-`find` defaults to `path:line:text`. Candidate lines are scored by exact query phrase, distinct
-query-token coverage, token frequency, and heading preference; a stemming-only match falls back to
-the first non-empty line. Binary or metadata-only matches have no line to quote and are omitted.
-When document hits leave slots open, `find` fills them with `sessions` hits in
-`path:line:snippet` form; session search runs only for the remaining slots, so a query with enough
-document hits never pays for it. `--paths` keeps the bare-path form used by benchmarks and is
-document-only.
+`find` defaults to `path:line:text`. Matched lines are grouped into blank-line paragraphs; front
+matter and heading-only paragraphs are treated as metadata and de-prioritised. Terms match whole
+tokens, and a query phrase matches only as a contiguous token sequence. The emitted line is the
+best non-heading line in the body paragraph with the most query-token occurrences, then token
+coverage and line score; a stemming-only match falls back to the first non-metadata paragraph.
+Binary or metadata-only matches have no line to quote and are omitted. When the document arm
+returns fewer than `N` paths, `find` fills the remaining slots with `sessions` hits in
+`path:line:snippet` form; a binary hit does not trigger a session scan when the document quota is
+already full. `--paths` keeps the bare-path form used by benchmarks and is document-only.
 
 Session JSON is parsed natively. Snippet extraction prefers message `text` or `content` over a
 session `title`, truncates to 300 UTF-8 bytes, and removes control characters.

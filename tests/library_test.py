@@ -306,6 +306,37 @@ def main() -> int:
         ]
         assert Memory._clean_snippet("line one\nline two") == "line one line two"
 
+        # Paragraph selection: skip front matter and heading-only paragraphs.
+        selection = base / "selection.md"
+        write(
+            selection,
+            "---\ntitle: metaneedle page\n---\n# metaneedle page\n\n"
+            "body metaneedle context\n\n# metaneedle heading\n\n"
+            "second body metaneedle\n",
+        )
+        picked = mem._snippet_lines([str(selection)], "metaneedle")
+        assert picked and "metaneedle" in picked[0], picked
+        assert "body metaneedle" in picked[0] or "second body" in picked[0], picked
+
+        # Token matching: "api" must not match inside "capital".
+        token_doc = base / "token-match.md"
+        write(token_doc, "capital capital capital\n\napi appears once\n")
+        picked = mem._snippet_lines([str(token_doc)], "api")
+        assert picked and "api appears once" in picked[0], picked
+
+        # A short paragraph is still quotable.
+        short = base / "short.md"
+        write(short, "intro text\n\n63 °C\n")
+        picked = mem._snippet_lines([str(short)], "63")
+        assert picked and "63 °C" in picked[0], picked
+
+        # Above the paragraph cap, line selection still returns evidence.
+        big = base / "big.md"
+        big.write_text("x" * 1_000_001 + "\nneedle\n", encoding="utf-8")
+        assert Memory._paragraphs(str(big)) is None
+        picked = mem._snippet_lines([str(big)], "needle")
+        assert picked and "needle" in picked[0], picked
+
         # Subprocess calls must be bounded.
         try:
             _run_capture(

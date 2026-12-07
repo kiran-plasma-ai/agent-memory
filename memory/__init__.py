@@ -9,13 +9,29 @@ import re
 import shutil
 import stat
 import subprocess
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 VERSION = "1.0.0"
+LineScore = tuple[int, int, int, int, int]
+Match = tuple[LineScore, int, str]
 TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+def _phrase_in_tokens(tokens: list[str], words: list[str]) -> bool:
+    """True when the query tokens appear contiguously in the text tokens."""
+    if not words or len(tokens) < len(words):
+        return False
+    width = len(words)
+    return any(
+        tokens[index:index + width] == words
+        for index in range(len(tokens) - width + 1)
+    )
+
+
 STOP = set(
     """a an the and or of to in on for with from that this these those is are was were
     be been being what which who whom whose how why when where does do did can could
@@ -199,7 +215,67 @@ class Memory:
         return paths
 
     @staticmethod
+    def _paragraphs(path: str) -> list[tuple[int, int, str]] | None:
+        """Return blank-line-separated paragraphs, or None if too large."""
+        try:
+            if Path(path).stat().st_size > 1_000_000:
+                return None
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        paragraphs: list[tuple[int, int, str]] = []
+        start: int | None = None
+        end = 0
+        buffer: list[str] = []
+        frontmatter = False
+        for lineno, line in enumerate(text.splitlines(), 1):
+            stripped = line.strip()
+            if start is None:
+                if not stripped:
+                    continue
+                start = lineno
+                end = lineno
+                frontmatter = lineno == 1 and stripped == "---"
+            if frontmatter:
+                buffer.append(line)
+                end = lineno
+                if len(buffer) > 1 and stripped == "---":
+                    paragraphs.append((start, end, "\n".join(buffer)))
+                    start = None
+                    buffer = []
+                    frontmatter = False
+                continue
+            if stripped:
+                buffer.append(line)
+                end = lineno
+            elif buffer:
+                paragraphs.append((start, end, "\n".join(buffer)))
+                start = None
+                buffer = []
+        if buffer and start is not None:
+            paragraphs.append((start, end, "\n".join(buffer)))
+        return paragraphs
+
+    @staticmethod
+    def _is_meta_paragraph(start: int, text: str) -> bool:
+        """Frontmatter and heading-only paragraphs are metadata, not evidence."""
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if not lines:
+            return True
+        if start == 1 and len(lines) >= 2 and lines[0] == "---" and lines[-1] == "---":
+            return True
+        return len(lines) == 1 and lines[0].startswith("#")
+
+    @staticmethod
     def _first_text_line(path: str) -> tuple[int, str] | None:
+        paragraphs = Memory._paragraphs(path)
+        if paragraphs:
+            for start, _end, text in paragraphs:
+                if Memory._is_meta_paragraph(start, text):
+                    continue
+                for offset, line in enumerate(text.splitlines()):
+                    if line.strip():
+                        return start + offset, line.rstrip("\r\n")
         try:
             with Path(path).open(encoding="utf-8", errors="replace") as handle:
                 for lineno, line in enumerate(handle, 1):
@@ -212,8 +288,8 @@ class Memory:
     @staticmethod
     def _scan_matches(
         paths: list[str], query: str, words: list[str]
-    ) -> dict[str, tuple[int, str]]:
-        """Return the best matching line per path from one batched rg call."""
+    ) -> dict[str, list[Match]]:
+        """Return matching lines per path from one batched rg call (top 50)."""
         if not paths:
             return {}
         patterns = list(
@@ -238,8 +314,7 @@ class Memory:
             return {}
         if proc.returncode not in (0, 1):
             return {}
-        needle = query.casefold().strip()
-        best: dict[str, tuple[tuple[int, int, int, int, int], int, str]] = {}
+        matches: dict[str, list[Match]] = {}
         for row in proc.stdout.splitlines():
             if "\x00" not in row:
                 continue
@@ -255,17 +330,50 @@ class Memory:
             if not stripped:
                 continue
             lowered = line.casefold()
-            exact = int(bool(needle) and needle in lowered)
-            matched = [word for word in words if word in lowered]
+            line_tokens = TOKEN_RE.findall(lowered)
+            counts = Counter(line_tokens)
+            exact = int(_phrase_in_tokens(line_tokens, words))
+            matched = [word for word in words if counts[word]]
             if not exact and not matched:
                 continue
-            frequency = sum(lowered.count(word) for word in words)
+            frequency = sum(counts[word] for word in words)
             heading = int(stripped.startswith("#"))
             score = (exact, len(matched), frequency, heading, -lineno)
-            current = best.get(path)
-            if current is None or score > current[0]:
-                best[path] = (score, lineno, line)
-        return {path: (entry[1], entry[2]) for path, entry in best.items()}
+            matches.setdefault(path, []).append((score, lineno, line))
+        capped: dict[str, list[Match]] = {}
+        for path, rows in matches.items():
+            rows.sort(key=lambda item: item[0], reverse=True)
+            capped[path] = rows[:50]
+        return capped
+
+    def _best_paragraph_line(
+        self, path: str, rows: list[Match], words: list[str]
+    ) -> tuple[int, str] | None:
+        paragraphs = self._paragraphs(path)
+        if not paragraphs:
+            return None
+        best: tuple[tuple[int, int, int, int, LineScore], int, list[Match]] | None = None
+        for start, end, text in paragraphs:
+            inside = [row for row in rows if start <= row[1] <= end]
+            if not inside:
+                continue
+            lowered = text.casefold()
+            text_tokens = TOKEN_RE.findall(lowered)
+            counts = Counter(text_tokens)
+            coverage = sum(1 for word in words if counts[word])
+            frequency = sum(counts[word] for word in words)
+            exact = int(_phrase_in_tokens(text_tokens, words))
+            evidence = int(not self._is_meta_paragraph(start, text))
+            line_score = max(row[0] for row in inside)
+            score = (evidence, frequency, coverage, line_score)
+            if best is None or score > best[0]:
+                best = (score, start, inside)
+        if best is None:
+            return None
+        inside = best[2]
+        body = [row for row in inside if not row[2].lstrip().startswith("#")]
+        chosen = max(body or inside, key=lambda row: row[0])
+        return chosen[1], chosen[2]
 
     def _snippet_lines(self, paths: Iterable[str], query: str) -> list[str]:
         words = self._terms(query)
@@ -273,15 +381,20 @@ class Memory:
         matches = self._scan_matches(ordered, query, words)
         out: list[str] = []
         for path in ordered:
-            found = matches.get(path)
-            if found is None:
+            found: tuple[int, str] | None = None
+            rows = matches.get(path)
+            if rows:
+                found = self._best_paragraph_line(path, rows, words)
+                if found is None:
+                    found = (rows[0][1], rows[0][2])
+            else:
                 # Binary/metadata-only matches have no line to quote; drop them
                 # instead of emitting an empty ``path:1:`` snippet.
                 if Path(path).suffix.lower() not in TEXT_SUFFIXES:
                     continue
                 found = self._first_text_line(path)
-                if found is None:
-                    continue
+            if found is None:
+                continue
             out.append(f"{path}:{found[0]}:{found[1]}")
         return out
 
@@ -299,6 +412,11 @@ class Memory:
         if paths:
             return found
         lines = self._snippet_lines(found, query)
+        # Unquotable document hits (binary/metadata-only) are omitted without a
+        # session backfill when the document arm already filled its quota; this
+        # avoids a full session scan to replace a hit that has no line to quote.
+        if len(found) >= limit:
+            return lines
         remaining = limit - len(lines)
         if remaining <= 0:
             return lines
