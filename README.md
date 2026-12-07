@@ -68,7 +68,7 @@ practice, optional writeback, and the boundary between a snippet and its source.
 
 ```sh
 memory index [--rebuild]               # update or rebuild the recoll index
-memory find [--limit N] [--paths] <query...>  # ranked path:line:text; --paths for paths only
+memory find [--limit N] [--paths] <query...>  # ranked snippets; spare slots filled from sessions
 memory sessions [--limit N] <query...> # session path plus bounded snippet
 memory brief <project> [--max-bytes N] # optional session-start brief
 memory log <text...>                   # append one dated line to log.md
@@ -85,7 +85,11 @@ session stores are never modified.
 
 `find` defaults to `path:line:text`. Candidate lines are scored by exact query phrase, distinct
 query-token coverage, token frequency, and heading preference; a stemming-only match falls back to
-the first non-empty line. `--paths` keeps the bare-path form used by benchmarks.
+the first non-empty line. Binary or metadata-only matches have no line to quote and are omitted.
+When document hits leave slots open, `find` fills them with `sessions` hits in
+`path:line:snippet` form; session search runs only for the remaining slots, so a query with enough
+document hits never pays for it. `--paths` keeps the bare-path form used by benchmarks and is
+document-only.
 
 Session JSON is parsed natively. Snippet extraction prefers message `text` or `content` over a
 session `title`, truncates to 300 UTF-8 bytes, and removes control characters.
@@ -109,7 +113,8 @@ scoped = mem.brief("project", working_dirs=[Path("/workspace/project")])
 `Memory.find`, `.index`, `.log`, and `.doctor` are available too. `sessions` filters
 omp/Kimi/jcode sessions by workspace when `working_dirs` is set; `None` preserves global search.
 Scoped `brief` limits Docs to those directories, Sessions to those workspaces, and Recent to
-log lines mentioning the project.
+log lines mentioning the project. `SessionHit` carries `path`, a bounded `snippet`, and the
+matching `line`.
 
 ## Exit codes
 
@@ -137,7 +142,8 @@ log lines mentioning the project.
 package, or the index configuration.
 
 `memory find` builds an any-term query over title and body, drops a small stopword list, and returns
-ranked `path:line:text` hits; `--paths` returns paths only. `memory sessions` searches
+ranked `path:line:text` hits, filling spare slots with session hits; `--paths` returns document
+paths only. `memory sessions` searches
 `~/.kimi-code/sessions`, `~/.omp/agent/sessions`, and `~/.jcode/sessions` when those stores exist.
 `memory brief` composes recent log lines, document paths, and session paths; it is optional.
 
@@ -232,7 +238,7 @@ the private 50-probe quality benchmark.
 - `skippedNames+` excludes common secret names, but it cannot find secrets inside ordinary files.
 - `memory sessions` reads transcripts read-only and prints bounded snippets; it never copies or
   uploads them.
-- `find` returns ranked `path:line:text` snippets; `--paths` returns paths only. `brief` is optional and path-oriented.
+- `find` returns ranked `path:line:text` snippets and may append session hits when document hits do not fill the limit; `--paths` returns document paths only. `brief` is optional and path-oriented.
 - A public synthetic smoke benchmark is included; the private quality benchmark and A/B harness
   are not, because they depend on a local corpus and session store.
 

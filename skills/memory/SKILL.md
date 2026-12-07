@@ -20,8 +20,8 @@ Skip it for exact-string work or self-contained code changes; use `rg` instead.
 ## Commands
 
 ```sh
-memory find "<2-6 distinctive terms>"   # ranked path:line:text
-memory find --paths "<query>"           # paths only, for scripts
+memory find "<2-6 distinctive terms>"   # ranked docs; spare slots include sessions
+memory find --paths "<query>"           # document paths only, for scripts
 memory sessions "<query>"               # prior session transcripts
 memory brief <project>                  # optional session-start pointer
 memory log "<one-line outcome>"         # optional writeback
@@ -33,6 +33,7 @@ memory doctor                           # dependency/config/index check
 
 - Open the cited file around the line; the snippet is not the answer.
 - `sessions` snippets are bounded and heuristic; open the transcript for evidence.
+- `find` may include session transcripts when document hits do not fill the limit; check the path.
 - `--paths` is for scripts; default snippets are for reading.
 - Exit 3: run `memory index`. Other failures: continue without blocking the task.
 

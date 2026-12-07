@@ -58,7 +58,7 @@ def parse_find(args: list[str], mem: Memory) -> int:
         elif arg == "--paths":
             show_paths = True
             index += 1
-        elif arg in ("--snippets", "--rg"):
+        elif arg == "--snippets":
             show_paths = False
             index += 1
         elif arg == "--":
@@ -122,7 +122,11 @@ def parse_brief(args: list[str], mem: Memory) -> int:
             maximum = bounded(arg.split("=", 1)[1], 1000, 20000, "brief: invalid max-bytes")
             index += 1
         elif arg == "--":
-            index += 1
+            for value in args[index + 1 :]:
+                if project:
+                    raise CliError(f"brief: extra project {value}", 2)
+                project = value
+            break
         elif arg.startswith("-"):
             raise CliError(f"brief: unknown option {arg}", 2)
         else:
@@ -147,6 +151,8 @@ def parse_index(args: list[str], mem: Memory) -> int:
 
 
 def parse_doctor(args: list[str], mem: Memory) -> int:
+    if args:
+        raise CliError(f"doctor: unexpected argument {args[0]}", 2)
     lines, code = mem.doctor()
     for line in lines:
         print(line)

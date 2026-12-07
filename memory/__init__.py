@@ -24,10 +24,65 @@ STOP = set(
     mikor miért hogyan van vannak volt voltak kell lehet csak nem is meg de hogy mint
     az egy és ezt azt aki amely amelyek ez ezek""".split()  # noqa: SIM905
 )
+TEXT_SUFFIXES = frozenset(
+    {
+        "",
+        ".md",
+        ".markdown",
+        ".txt",
+        ".rst",
+        ".json",
+        ".jsonl",
+        ".log",
+        ".py",
+        ".pyi",
+        ".go",
+        ".rs",
+        ".c",
+        ".h",
+        ".cc",
+        ".cpp",
+        ".hpp",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".jsx",
+        ".html",
+        ".htm",
+        ".css",
+        ".scss",
+        ".sh",
+        ".bash",
+        ".zsh",
+        ".toml",
+        ".yaml",
+        ".yml",
+        ".ini",
+        ".cfg",
+        ".csv",
+        ".tsv",
+        ".tex",
+        ".org",
+        ".xml",
+        ".sql",
+        ".java",
+        ".kt",
+        ".rb",
+        ".php",
+        ".pl",
+        ".lua",
+        ".vim",
+        ".el",
+    }
+)
 
 
 class MemoryError(Exception):
-    """Missing index, dependency, or configuration."""
+    """Missing index, dependency, or configuration.
+
+    This name intentionally shadows the builtin ``MemoryError`` for the
+    public API; use ``builtins.MemoryError`` explicitly if both are needed.
+    """
 
     def __init__(self, message: str, code: int = 4) -> None:
         super().__init__(message)
@@ -36,10 +91,11 @@ class MemoryError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class SessionHit:
-    """One matching session transcript and its bounded snippet."""
+    """One matching session transcript, its bounded snippet, and its line."""
 
     path: str
     snippet: str
+    line: int = 1
 
 
 def _have(command: str) -> bool:
@@ -53,7 +109,9 @@ def _env() -> dict[str, str]:
     return env
 
 
-def _run_capture(command: list[str], error: str) -> subprocess.CompletedProcess[str]:
+def _run_capture(
+    command: list[str], error: str, timeout: float | None = None
+) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             command,
@@ -62,7 +120,10 @@ def _run_capture(command: list[str], error: str) -> subprocess.CompletedProcess[
             text=True,
             errors="replace",
             env=_env(),
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise MemoryError(f"{error} (timeout)", 4) from exc
     except OSError as exc:
         raise MemoryError(error, 4) from exc
 
@@ -120,9 +181,11 @@ class Memory:
                 "--paths-only",
                 "-n",
                 f"0-{limit}",
+                "--",
                 recoll_query,
             ],
             "find failed",
+            timeout=15,
         )
         if proc.returncode != 0:
             raise MemoryError("find failed", 4)
@@ -136,49 +199,7 @@ class Memory:
         return paths
 
     @staticmethod
-    def _best_line(path: str, query: str, words: list[str]) -> tuple[int, str] | None:
-        patterns = list(dict.fromkeys([re.escape(query), *(re.escape(word) for word in words)]))
-        command = ["rg", "-n", "-i", "--no-filename"]
-        for pattern in patterns:
-            command.extend(["-e", pattern])
-        command.extend(["--", path])
-        try:
-            proc = subprocess.run(
-                command,
-                check=False,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                env=_env(),
-            )
-        except OSError:
-            proc = None
-        needle = query.casefold().strip()
-        best: tuple[tuple[int, int, int, int, int], int, str] | None = None
-        if proc is not None and proc.returncode in (0, 1):
-            for row in proc.stdout.splitlines():
-                if ":" not in row:
-                    continue
-                line_no_text, line = row.split(":", 1)
-                try:
-                    lineno = int(line_no_text)
-                except ValueError:
-                    continue
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                lowered = line.casefold()
-                exact = int(bool(needle) and needle in lowered)
-                matched = [word for word in words if word in lowered]
-                if not exact and not matched:
-                    continue
-                frequency = sum(lowered.count(word) for word in words)
-                heading = int(stripped.startswith("#"))
-                score = (exact, len(matched), frequency, heading, -lineno)
-                if best is None or score > best[0]:
-                    best = (score, lineno, line)
-        if best is not None:
-            return best[1], best[2]
+    def _first_text_line(path: str) -> tuple[int, str] | None:
         try:
             with Path(path).open(encoding="utf-8", errors="replace") as handle:
                 for lineno, line in enumerate(handle, 1):
@@ -188,22 +209,110 @@ class Memory:
             return None
         return None
 
+    @staticmethod
+    def _scan_matches(
+        paths: list[str], query: str, words: list[str]
+    ) -> dict[str, tuple[int, str]]:
+        """Return the best matching line per path from one batched rg call."""
+        if not paths:
+            return {}
+        patterns = list(
+            dict.fromkeys([re.escape(query), *(re.escape(word) for word in words)])
+        )
+        command = ["rg", "-n", "-i", "--with-filename", "--null", "--no-messages"]
+        for pattern in patterns:
+            command.extend(["-e", pattern])
+        command.append("--")
+        command.extend(paths)
+        try:
+            proc = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                env=_env(),
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return {}
+        if proc.returncode not in (0, 1):
+            return {}
+        needle = query.casefold().strip()
+        best: dict[str, tuple[tuple[int, int, int, int, int], int, str]] = {}
+        for row in proc.stdout.splitlines():
+            if "\x00" not in row:
+                continue
+            path, rest = row.split("\x00", 1)
+            if ":" not in rest:
+                continue
+            line_no_text, line = rest.split(":", 1)
+            try:
+                lineno = int(line_no_text)
+            except ValueError:
+                continue
+            stripped = line.strip()
+            if not stripped:
+                continue
+            lowered = line.casefold()
+            exact = int(bool(needle) and needle in lowered)
+            matched = [word for word in words if word in lowered]
+            if not exact and not matched:
+                continue
+            frequency = sum(lowered.count(word) for word in words)
+            heading = int(stripped.startswith("#"))
+            score = (exact, len(matched), frequency, heading, -lineno)
+            current = best.get(path)
+            if current is None or score > current[0]:
+                best[path] = (score, lineno, line)
+        return {path: (entry[1], entry[2]) for path, entry in best.items()}
+
     def _snippet_lines(self, paths: Iterable[str], query: str) -> list[str]:
         words = self._terms(query)
+        ordered = list(paths)
+        matches = self._scan_matches(ordered, query, words)
         out: list[str] = []
-        for path in paths:
-            found = self._best_line(path, query, words)
-            out.append(f"{path}:1:" if found is None else f"{path}:{found[0]}:{found[1]}")
+        for path in ordered:
+            found = matches.get(path)
+            if found is None:
+                # Binary/metadata-only matches have no line to quote; drop them
+                # instead of emitting an empty ``path:1:`` snippet.
+                if Path(path).suffix.lower() not in TEXT_SUFFIXES:
+                    continue
+                found = self._first_text_line(path)
+                if found is None:
+                    continue
+            out.append(f"{path}:{found[0]}:{found[1]}")
         return out
 
     def find(self, query: str, limit: int = 10, paths: bool = False) -> list[str]:
-        """Return ranked snippets, or bare paths when ``paths`` is true."""
+        """Return ranked snippets, or bare paths when ``paths`` is true.
+
+        Snippet mode fills any remaining slots with session hits. ``paths``
+        stays document-only so benchmark and brief scoping are unchanged.
+        """
         if not query.strip():
             raise ValueError("find: missing query")
         if not 1 <= limit <= 100:
             raise ValueError("find: invalid limit")
         found = self._find_paths(limit, query)
-        return found if paths else self._snippet_lines(found, query)
+        if paths:
+            return found
+        lines = self._snippet_lines(found, query)
+        remaining = limit - len(lines)
+        if remaining <= 0:
+            return lines
+        seen = set(found)
+        try:
+            hits = self.sessions(query, limit=remaining)
+        except MemoryError:
+            return lines
+        for hit in hits:
+            if hit.path in seen:
+                continue
+            seen.add(hit.path)
+            lines.append(f"{hit.path}:{hit.line}:{hit.snippet}")
+        return lines[:limit]
 
     # -- sessions ----------------------------------------------------------
 
@@ -211,10 +320,78 @@ class Memory:
         candidates = (self.kimi_root, self.omp_root, self.jcode_root)
         return [path for path in candidates if path.is_dir()]
 
-    def _session_records(self, query: str) -> list[tuple[int, str]]:
+    @staticmethod
+    def _same_path(left: Path, right: Path) -> bool:
+        if left == right:
+            return True
+        try:
+            return left.resolve() == right.resolve()
+        except (OSError, RuntimeError):
+            return False
+
+    def _scoped_session_dirs(self, allowed: list[Path] | None) -> list[Path]:
+        """Narrow rg roots to the allowed workspaces when the store layout permits.
+
+        Every narrowed result is still checked by ``_workspace_matches``; if a
+        store cannot be narrowed safely it falls back to its full root.
+        """
+        all_dirs = self._session_dirs()
+        if allowed is None:
+            return all_dirs
+        scoped: list[Path] = []
+
+        try:
+            omp_buckets = [path for path in self.omp_root.iterdir() if path.is_dir()]
+        except OSError:
+            omp_buckets = []
+        for directory in allowed:
+            suffix = f"-{directory.name}"
+            for bucket in omp_buckets:
+                if bucket.name == suffix or bucket.name.endswith(suffix):
+                    scoped.append(bucket)
+
+        kimi_map = self._kimi_map()
+        kimi_found = False
+        for key, root_text in kimi_map.items():
+            bucket = self.kimi_root / key
+            if not bucket.is_dir():
+                continue
+            if any(self._same_path(Path(root_text).expanduser(), directory) for directory in allowed):
+                scoped.append(bucket)
+                kimi_found = True
+        try:
+            kimi_buckets = [path for path in self.kimi_root.iterdir() if path.is_dir()]
+        except OSError:
+            kimi_buckets = []
+        for directory in allowed:
+            prefix = f"wd_{directory.name}_"
+            for bucket in kimi_buckets:
+                if bucket.name.startswith(prefix):
+                    scoped.append(bucket)
+                    kimi_found = True
+        # A non-empty workspace map is authoritative: no match means no kimi
+        # session for that workspace. Only fall back when the map is absent.
+        if self.kimi_root.is_dir() and not kimi_found and not kimi_map:
+            scoped.append(self.kimi_root)
+
+        if self.jcode_root.is_dir():
+            scoped.append(self.jcode_root)
+
+        unique: list[Path] = []
+        seen: set[str] = set()
+        for path in scoped:
+            key = str(path)
+            if key not in seen:
+                seen.add(key)
+                unique.append(path)
+        return unique
+
+    def _session_records(
+        self, query: str, allowed: list[Path] | None = None
+    ) -> list[tuple[int, str]]:
         if not _have("rg"):
             raise MemoryError("rg not found", 4)
-        dirs = self._session_dirs()
+        dirs = self._scoped_session_dirs(allowed)
         if not dirs:
             return []
         proc = _run_capture(
@@ -240,9 +417,12 @@ class Memory:
                 *[str(path) for path in dirs],
             ],
             "rg not found",
+            timeout=15,
         )
-        if proc.returncode not in (0, 1):
+        if proc.returncode == 1:
             return []
+        if proc.returncode != 0:
+            raise MemoryError("rg failed", 4)
         records: list[tuple[int, str]] = []
         for line in proc.stdout.splitlines():
             if ":" not in line:
@@ -252,28 +432,41 @@ class Memory:
                 count = int(count_text)
             except ValueError:
                 continue
-            if path.endswith(".json") and Path(path[:-5] + ".journal.jsonl").is_file():
-                continue
             records.append((count, path))
-        return records
+        matched = {path for _, path in records}
+        return [
+            (count, path)
+            for count, path in records
+            if not (
+                path.endswith(".json")
+                and path[:-5] + ".journal.jsonl" in matched
+            )
+        ]
 
     @staticmethod
-    def _first_matching_line(path: str, query: str) -> str:
+    def _first_matching_line(path: str, query: str) -> tuple[int, str] | None:
         try:
             proc = subprocess.run(
-                ["rg", "-i", "-m1", "--no-filename", "-F", "--", query, path],
+                ["rg", "-n", "-i", "-m1", "--no-filename", "-F", "--", query, path],
                 check=False,
                 capture_output=True,
                 text=True,
                 errors="replace",
                 env=_env(),
+                timeout=5,
             )
-        except OSError:
-            return ""
+        except (OSError, subprocess.TimeoutExpired):
+            return None
         if proc.returncode not in (0, 1):
-            return ""
+            return None
         lines = proc.stdout.splitlines()
-        return lines[0] if lines else ""
+        if not lines or ":" not in lines[0]:
+            return None
+        line_no_text, line = lines[0].split(":", 1)
+        try:
+            return int(line_no_text), line
+        except ValueError:
+            return None
 
     @staticmethod
     def _first_string(value: Any, keys: tuple[str, ...]) -> str | None:
@@ -295,13 +488,13 @@ class Memory:
 
     @classmethod
     def _json_text(cls, value: Any) -> str | None:
-        text = cls._first_string(value, ("text", "content"))
+        text = cls._first_string(value, ("text", "content", "thinking", "summary", "message"))
         return text if text is not None else cls._first_string(value, ("title",))
 
     @staticmethod
     def _clean_snippet(line: str) -> str:
         raw = line.encode("utf-8", "replace")[:300].decode("utf-8", "ignore")
-        return re.sub(r"[\x00-\x09\x0b-\x1f]", "", raw)
+        return re.sub(r"[\x00-\x1f\x7f]+", " ", raw)
 
     def _kimi_map(self) -> dict[str, str]:
         if self._kimi_workspaces is None:
@@ -391,7 +584,7 @@ class Memory:
             if kind == "kimi" and relative.parts:
                 key = relative.parts[0]
                 root_text = self._kimi_map().get(key)
-                return (Path(root_text) if root_text else None), key
+                return (Path(root_text).expanduser() if root_text else None), key
             if kind == "jcode":
                 return self._jcode_working_dir(path), None
         return None, None
@@ -414,10 +607,15 @@ class Memory:
                 except (OSError, RuntimeError):
                     pass
             return False
-        if bucket and bucket.startswith("-"):
-            for path in allowed:
-                if bucket[1:] == path.name:
-                    return True
+        if bucket:
+            if bucket.startswith("-"):
+                for path in allowed:
+                    if bucket[1:] == path.name:
+                        return True
+            elif bucket.startswith("wd_"):
+                for path in allowed:
+                    if bucket.startswith(f"wd_{path.name}_"):
+                        return True
         return False
 
     def sessions(
@@ -432,14 +630,21 @@ class Memory:
         if not 1 <= limit <= 100:
             raise ValueError("sessions: invalid limit")
         allowed = self._allowed_dirs(working_dirs)
-        records = self._session_records(query)
-        results: list[SessionHit] = []
+        records = self._session_records(query, allowed)
+        prose: list[SessionHit] = []
+        metadata: list[SessionHit] = []
         seen: set[str] = set()
+        seen_snippets: set[str] = set()
+        scanned = 0
+        scan_limit = max(limit * 10, 50)
         for _count, path in sorted(records, key=lambda item: (-item[0], item[1])):
+            if scanned >= scan_limit:
+                break
             name = Path(path).name
+            is_jcode = str(path).startswith(str(self.jcode_root) + os.sep)
             key = (
                 name.replace(".journal.jsonl", "").replace(".json", "")
-                if name.startswith("session_")
+                if name.startswith("session_") and is_jcode
                 else path
             )
             if key in seen:
@@ -448,20 +653,52 @@ class Memory:
             if allowed is not None and not self._workspace_matches(workspace, bucket, allowed):
                 continue
             seen.add(key)
-            line = self._first_matching_line(path, query)
-            if path.endswith((".json", ".jsonl")):
+            scanned += 1
+            match = self._first_matching_line(path, query)
+            lineno, line = match if match is not None else (1, "")
+            json_candidate = len(line) <= 100_000 and line.lstrip().startswith(("{", "["))
+            parsed_ok = False
+            parsed: Any = None
+            if path.endswith((".json", ".jsonl")) or json_candidate:
                 try:
                     parsed = json.loads(line)
-                except json.JSONDecodeError:
-                    parsed = None
-                if parsed is not None:
+                    parsed_ok = True
+                except (json.JSONDecodeError, TypeError):
+                    if path.endswith(".json"):
+                        try:
+                            parsed = json.loads(
+                                Path(path).read_text(encoding="utf-8", errors="replace")
+                            )
+                            parsed_ok = True
+                        except (OSError, json.JSONDecodeError, TypeError):
+                            parsed_ok = False
+                if parsed_ok:
                     text = self._json_text(parsed)
                     if text is not None:
                         line = text
-            results.append(SessionHit(path, self._clean_snippet(line)))
-            if len(results) >= limit:
+                    elif isinstance(parsed, dict) and isinstance(parsed.get("type"), str):
+                        line = f"[jsonl] type={parsed['type']}"
+                    else:
+                        line = "[jsonl]"
+                else:
+                    line = "[jsonl]"
+            snippet = self._clean_snippet(line)
+            if snippet in seen_snippets:
+                continue
+            seen_snippets.add(snippet)
+            if self._metadata_snippet(snippet):
+                metadata.append(SessionHit(path, snippet, lineno))
+            else:
+                prose.append(SessionHit(path, snippet, lineno))
+            if len(prose) >= limit:
                 break
-        return results
+        return (prose or metadata)[:limit]
+
+    @staticmethod
+    def _metadata_snippet(snippet: str) -> bool:
+        """Metadata markers and raw JSON are lower-signal than prose."""
+        stripped = snippet.lstrip()
+        return stripped.startswith("[jsonl]") or stripped.startswith(("{", "["))
 
     # -- brief, index, log, doctor ----------------------------------------
 
@@ -497,6 +734,24 @@ class Memory:
                 pass
         return False
 
+    @staticmethod
+    def _session_date(path_text: str) -> str:
+        path = Path(path_text)
+        for part in (path.name, *[parent.name for parent in path.parents]):
+            match = re.search(r"(\d{4}-\d{2}-\d{2})", part)
+            if match:
+                return match.group(1)
+        match = re.search(r"session_(?:[A-Za-z]+_)?(\d{13})_", path.name)
+        if match:
+            try:
+                stamp = datetime.datetime.fromtimestamp(
+                    int(match.group(1)) / 1000, datetime.timezone.utc
+                )
+                return stamp.date().isoformat()
+            except (OSError, OverflowError, ValueError):
+                pass
+        return "unknown"
+
     def brief(
         self,
         project: str,
@@ -517,12 +772,16 @@ class Memory:
             prefix = str(self.home / project) + "/"
             docs = [path for path in docs_all if path.startswith(prefix)][:5]
             if not docs:
-                docs = docs_all[:5]
+                docs = [
+                    path
+                    for path in docs_all
+                    if Path(path).suffix.lower() in TEXT_SUFFIXES
+                ][:5]
         else:
             docs = [path for path in docs_all if self._under(path, scope)][:5]
         try:
             sessions = [
-                hit.path
+                f"{self._session_date(hit.path)} {hit.path}"
                 for hit in self.sessions(
                     project,
                     limit=3,
@@ -538,14 +797,14 @@ class Memory:
         recent = [line for line in log_lines if project.casefold() in line.casefold()][-3:]
         if scope is None and not recent:
             recent = log_lines[-3:]
-        recent_text = "\n".join(recent) if recent else "(none)"
-        docs_text = "\n".join(docs) if docs else "(none)"
-        sessions_text = "\n".join(sessions) if sessions else "(none)"
-        text = (
-            f"# Brief: {project}\n## Recent\n{recent_text}\n"
-            f"## Docs\n{docs_text}\n## Sessions\n{sessions_text}"
-        )
-        return self._truncate_brief(text, max_bytes)
+        parts = [f"# Brief: {project}"]
+        if recent:
+            parts.extend(["## Recent", *recent])
+        if docs:
+            parts.extend(["## Docs", *docs])
+        if sessions:
+            parts.extend(["## Sessions", *sessions])
+        return self._truncate_brief("\n".join(parts), max_bytes)
 
     def index(self, rebuild: bool = False) -> int:
         """Run recollindex; return its exit status."""
@@ -598,7 +857,7 @@ class Memory:
             lines.append(f"ok: {label}" if ok else f"fail: {label} — check failed")
             failed = failed or not ok
 
-        for command in ("python3", "recollq", "recollindex", "rg"):
+        for command in ("bash", "recollq", "recollindex", "rg", "jq", "iconv"):
             if _have(command):
                 lines.append(f"ok: {command}")
             else:
@@ -649,11 +908,20 @@ class Memory:
                 mode = stat.S_IMODE(dbdir.stat().st_mode)
             except OSError:
                 mode = 0
-            if mode == 0o700:
+            if mode & 0o777 == 0o700:
                 lines.append("ok: index-mode")
             else:
                 lines.append(f"fail: index-mode — {mode:o}")
                 failed = True
+        try:
+            config_mode = stat.S_IMODE(self.conf.stat().st_mode)
+        except OSError:
+            config_mode = 0
+        if config_mode & 0o777 == 0o700:
+            lines.append("ok: config-mode")
+        else:
+            lines.append(f"fail: config-mode — {config_mode:o}")
+            failed = True
         return lines, 1 if failed else 0
 
 

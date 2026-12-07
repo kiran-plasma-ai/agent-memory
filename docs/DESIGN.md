@@ -56,8 +56,10 @@ least two, stopwords are dropped, and recoll receives
 
 Default output is `absolute-path:line:text`. Candidate lines are scored by exact query phrase,
 distinct query-token coverage, token frequency, and heading preference; ties prefer the earlier
-line. When no literal token line exists, stemming-only matches fall back to the first non-empty
-line. `--paths` returns absolute paths only; `--snippets` is an alias for the default. Zero hits
+line. Hits with no quotable line (binary or metadata-only) are omitted. Snippet mode fills slots
+left by document hits with `memory sessions` hits, formatted `absolute-path:line:snippet`; session
+search runs only for the remaining slots, and a failing session store leaves document output
+intact. `--paths` returns document paths only; `--snippets` is an alias for the default. Zero hits
 exit 0. A missing index exits 3.
 
 ### `memory sessions [--limit N] <query...>`
@@ -65,13 +67,14 @@ exit 0. A missing index exits 3.
 `N` defaults to 5; valid range 1–20. Searches `~/.kimi-code/sessions`, `~/.omp/agent/sessions`, and
 `~/.jcode/sessions` with fixed-string matching. Only `.json`, `.jsonl`, and `.log` are read. JSON
 snippets prefer message `text` or `content` over a session `title`. The output is
-`path<TAB>snippet`, at most 300 bytes, with control characters removed. Ranking is match count,
-then path. Transcripts are never modified.
+`path<TAB>snippet`, at most 300 bytes, with control characters removed. The library's
+`SessionHit` also exposes the matching `line`. Ranking is match count, then path. Transcripts are
+never modified.
 
 ### `memory brief <project> [--max-bytes N]`
 
 Optional. Emits `Recent`, `Docs`, and `Sessions` pointers. It truncates at a line boundary and
-never splits UTF-8. If retrieval fails, sections degrade to `(none)` and the command exits 0.
+never splits UTF-8. If retrieval fails, the missing sections are omitted and the command exits 0.
 The library form accepts `working_dirs=...`: Docs are restricted to those directories with no
 global fallback, Sessions use the same workspace filter, and Recent keeps only project-matching
 lines. With no `working_dirs`, bytes match the CLI.
@@ -109,8 +112,8 @@ The index and config directories are mode `0700`; `log.md` is `0600`.
 
 ## Failure handling
 
-- Missing index: `find` exits 3; `brief` still exits 0 with `(none)` sections.
-- Missing dependency: exit 4; `brief` degrades to `(none)`.
+- Missing index: `find` exits 3; `brief` still exits 0 with missing sections omitted.
+- Missing dependency: exit 4; `brief` omits the affected section.
 - Unwritable log: `log` exits 5.
 - Malformed front matter must not drop a document body. The markdown filter indexes raw text when
   YAML parsing fails.

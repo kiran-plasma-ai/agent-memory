@@ -96,14 +96,16 @@ rm -rf "$MEM/index/recoll"
 brief=$("$BIN" brief alpha 2>/dev/null); rc=$?
 bytes=$(printf '%s\n' "$brief" | wc -c)
 shape=0
-for h in '# Brief: alpha' '## Recent' '## Docs' '## Sessions'; do
+for h in '# Brief: alpha' '## Recent' '## Docs'; do
   printf '%s\n' "$brief" | grep -qxF "$h" || shape=1
 done
 printf '%s\n' "$brief" | grep -qF 'alpha.md' || shape=1
 printf '%s\n' "$brief" | grep -qF 'alpha kickoff decision' || shape=1
 order=$(printf '%s\n' "$brief" | grep '^## ' | tr '\n' '|')
-want='## Recent|## Docs|## Sessions|'
-[ "$order" = "$want" ] || shape=1
+case "$order" in
+  '## Recent|## Docs|## Sessions|'|'## Recent|## Docs|') ;;
+  *) shape=1 ;;
+esac
 chk "R6 brief" "$([ "$rc" -eq 0 ] && [ "$bytes" -le 6000 ] && [ "$shape" -eq 0 ]; echo $?)" "rc=$rc bytes=$bytes order='$order'"
 for i in 1 2 3; do "$BIN" log "long-$i $(printf 'x%.0s' $(seq 1 400))" >/dev/null; done
 small=$("$BIN" brief long --max-bytes 1000 2>/dev/null); rc=$?
@@ -115,8 +117,9 @@ chk "R6 brief truncation" "$([ "$rc" -eq 0 ] && [ "$sbytes" -le 1000 ] && [ "$la
 moved=0
 if [ -d "$MEM/index/recoll" ]; then mv "$MEM/index/recoll" "$T/db"; moved=1; fi
 brief=$("$BIN" brief alpha 2>/dev/null); rc=$?
-docs=$(printf '%s\n' "$brief" | awk '/^## Docs$/{f=1;next}/^## /{f=0}f')
-chk "R19 brief degradation" "$([ "$rc" -eq 0 ] && [ "$docs" = '(none)' ]; echo $?)" "rc=$rc docs='$docs'"
+has_docs=$(printf '%s\n' "$brief" | grep -qx '## Docs'; echo $?)
+has_none=$(printf '%s\n' "$brief" | grep -qF '(none)'; echo $?)
+chk "R19 brief degradation" "$([ "$rc" -eq 0 ] && [ "$has_docs" -eq 1 ] && [ "$has_none" -eq 1 ]; echo $?)" "rc=$rc has_docs=$has_docs has_none=$has_none"
 [ "$moved" -eq 1 ] && mv "$T/db" "$MEM/index/recoll"
 
 # R7: log append
