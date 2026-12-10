@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -942,9 +943,19 @@ class Memory:
         command = ["recollindex", "-z" if rebuild else "", "-c", str(self.conf)]
         command = [part for part in command if part]
         try:
-            return subprocess.run(command, check=False, env=_env()).returncode
+            proc = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                env=_env(),
+            )
         except OSError as exc:
             raise MemoryError("recollindex not found", 4) from exc
+        if proc.returncode != 0 and proc.stderr.strip():
+            print(proc.stderr.rstrip(), file=sys.stderr)
+        return proc.returncode
 
     def log(self, text: str) -> str:
         """Append one dated line and return it."""

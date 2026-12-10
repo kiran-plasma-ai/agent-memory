@@ -141,7 +141,9 @@ matching `line`.
 - `skippedNames+`: excludes common secret-bearing names. It is name-based, not a content scanner.
 
 `memory index` is incremental. Use `memory index --rebuild` after changing the filter, the recoll
-package, or the index configuration.
+package, or the index configuration. `memory index` captures `recollindex` stdout/stderr: a
+successful run prints nothing, and a nonzero exit writes recoll's diagnostics to stderr and returns
+its status.
 
 `memory find` builds an any-term query over title and body, drops a small stopword list, and returns
 ranked `path:line:text` hits, filling spare slots with session hits; `--paths` returns document

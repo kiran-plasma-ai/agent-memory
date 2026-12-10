@@ -41,8 +41,8 @@ done
 chk "R2 help lists commands" "$rc" "help output incomplete"
 
 # R1/R3: index and doctor
-"$BIN" index >/dev/null 2>&1; rc=$?
-chk "R3 index" "$rc" "index exit $rc"
+out=$("$BIN" index 2>&1); rc=$?
+chk "R3 index" "$([ "$rc" -eq 0 ] && [ -z "$out" ]; echo $?)" "exit=$rc out='$out'"
 out=$("$BIN" doctor 2>&1); rc=$?
 printf '%s\n' "$out" | grep -qv '^ok:' && rc=1
 chk "R1 doctor" "$rc" "$out"

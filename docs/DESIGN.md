@@ -46,7 +46,8 @@ Python, preferring message text/content over titles. No runtime LLM, network cal
 ### `memory index [--rebuild]`
 
 Incremental `recollindex -c ~/memory/etc/recoll`; `--rebuild` uses `-z`. Creates the index with mode
-`0700` if absent. Does not write to configured topdirs.
+`0700` if absent. Does not write to configured topdirs. Recoll diagnostics are captured: success is
+silent; a nonzero exit writes them to stderr and returns recoll's status.
 
 ### `memory find [--limit N] [--paths] <query...>`
 
